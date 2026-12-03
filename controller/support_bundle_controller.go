@@ -694,6 +694,9 @@ func (c *SupportBundleController) newSupportBundleManager(supportBundle *longhor
 		return nil, errors.Wrapf(err, "failed to get %v setting", types.SettingNameLogPath)
 	}
 
+	linuxNodeSelector := cloneStringMap(nodeSelector)
+	linuxNodeSelector[corev1.LabelOSStable] = "linux"
+
 	supportBundleManagerName := GetSupportBundleManagerName(supportBundle)
 	deployment := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -713,7 +716,7 @@ func (c *SupportBundleController) newSupportBundleManager(supportBundle *longhor
 				Spec: corev1.PodSpec{
 					ServiceAccountName: SupportBundleServiceAccount,
 					Tolerations:        tolerations,
-					NodeSelector:       nodeSelector,
+					NodeSelector:       linuxNodeSelector,
 					PriorityClassName:  priorityClass,
 					Containers: []corev1.Container{
 						{
@@ -776,7 +779,7 @@ func (c *SupportBundleController) newSupportBundleManager(supportBundle *longhor
 								},
 								{
 									Name:  "SUPPORT_BUNDLE_NODE_SELECTOR",
-									Value: c.getNodeSelectorString(nodeSelector),
+									Value: c.getNodeSelectorString(linuxNodeSelector),
 								},
 								{
 									Name:  "SUPPORT_BUNDLE_TAINT_TOLERATION",

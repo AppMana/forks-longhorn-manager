@@ -470,6 +470,8 @@ func (c *RecurringJobController) newCronJob(recurringJob *longhorn.RecurringJob)
 	if err != nil {
 		return nil, err
 	}
+	linuxNodeSelector := cloneStringMap(nodeSelector)
+	linuxNodeSelector[corev1.LabelOSStable] = "linux"
 	registrySecretSetting, err := c.ds.GetSettingWithAutoFillingRO(types.SettingNameRegistrySecret)
 	if err != nil {
 		return nil, err
@@ -540,7 +542,7 @@ func (c *RecurringJobController) newCronJob(recurringJob *longhorn.RecurringJob)
 							ServiceAccountName: c.serviceAccount,
 							RestartPolicy:      corev1.RestartPolicyOnFailure,
 							Tolerations:        util.GetDistinctTolerations(tolerations),
-							NodeSelector:       nodeSelector,
+							NodeSelector:       linuxNodeSelector,
 							PriorityClassName:  priorityClass.Value,
 						},
 					},

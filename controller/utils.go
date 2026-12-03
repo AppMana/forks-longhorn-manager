@@ -295,9 +295,68 @@ func listNodesAbleToRunVolume(ds *datastore.DataStore, vol *longhorn.Volume) (ma
 	for nodeID := range attachableNodes {
 		if nodesWithEngineImage[nodeID] == nil {
 			delete(attachableNodes, nodeID)
+			continue
+		}
+		if controllerReqs := types.ResolveVolumeRequirements(vol).Controller; len(controllerReqs) > 0 {
+			if caps, err := ds.GetEngineImageNodeCapabilities(image, nodeID); err == nil {
+				if len(types.MissingCapabilities(caps.Controller, controllerReqs)) > 0 {
+					delete(attachableNodes, nodeID)
+				}
+			} else if !datastore.ErrorIsNotFound(err) {
+				return nil, err
+			}
 		}
 	}
 	return attachableNodes, nil
+}
+
+func pickFrontendCapableAttachmentNodeID(ds *datastore.DataStore, vol *longhorn.Volume, preferredNodeID string) (string, error) {
+	if types.IsDataEngineV2(vol.Spec.DataEngine) {
+		return preferredNodeID, nil
+	}
+	image := vol.Status.CurrentImage
+	if image == "" {
+		image = vol.Spec.Image
+	}
+	if image == "" {
+		return preferredNodeID, nil
+	}
+	nodeSupportsFrontend := func(nodeID string) bool {
+		if nodeID == "" {
+			return false
+		}
+		nodeOS := ""
+		if kubeNode, err := ds.GetKubernetesNodeRO(nodeID); err == nil && kubeNode != nil {
+			nodeOS = kubeNode.Labels[corev1.LabelOSStable]
+		}
+		frontendReqs := resolveFrontendRequirementsForNode(vol, nodeOS)
+		if len(frontendReqs) == 0 {
+			return true
+		}
+		caps, err := ds.GetEngineImageNodeCapabilities(image, nodeID)
+		if err != nil {
+			return datastore.ErrorIsNotFound(err)
+		}
+		return len(types.MissingCapabilities(caps.Frontend, frontendReqs)) == 0
+	}
+	if nodeSupportsFrontend(preferredNodeID) {
+		return preferredNodeID, nil
+	}
+	attachableNodes, err := listNodesAbleToRunVolume(ds, vol)
+	if err != nil {
+		return "", err
+	}
+	candidates := make([]string, 0, len(attachableNodes))
+	for nodeID := range attachableNodes {
+		if nodeSupportsFrontend(nodeID) {
+			candidates = append(candidates, nodeID)
+		}
+	}
+	sort.Strings(candidates)
+	if len(candidates) > 0 {
+		return candidates[0], nil
+	}
+	return preferredNodeID, nil
 }
 
 func createOrUpdateAttachmentTicket(va *longhorn.VolumeAttachment, ticketID, nodeID, disableFrontend string, attacherType longhorn.AttacherType) {

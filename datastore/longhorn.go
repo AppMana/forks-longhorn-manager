@@ -3008,16 +3008,28 @@ func (s *DataStore) CheckDataEngineImageReadiness(image string, dataEngine longh
 // explicit and fail-closed.
 func (s *DataStore) GetEngineImageNodeCapabilities(image, nodeName string) (longhorn.EngineImageNodeCapabilities, error) {
 	engineImage, err := s.GetEngineImageRO(types.GetEngineImageChecksumName(image))
-	if err != nil {
+	if err != nil && !ErrorIsNotFound(err) {
 		return longhorn.EngineImageNodeCapabilities{}, err
 	}
-	if capabilities, ok := engineImage.Status.NodeCapabilities[nodeName]; ok {
-		return capabilities, nil
+	if engineImage != nil {
+		if capabilities, ok := engineImage.Status.NodeCapabilities[nodeName]; ok {
+			return capabilities, nil
+		}
 	}
 
 	kubeNode, err := s.GetKubernetesNodeRO(nodeName)
 	if err != nil {
-		return longhorn.EngineImageNodeCapabilities{}, err
+		if !ErrorIsNotFound(err) {
+			return longhorn.EngineImageNodeCapabilities{}, err
+		}
+		if lhNode, lhErr := s.GetNodeRO(nodeName); lhErr == nil && lhNode != nil {
+			for _, disk := range lhNode.Spec.Disks {
+				if strings.Contains(disk.Path, ":") || strings.Contains(disk.Path, `\`) {
+					return longhorn.EngineImageNodeCapabilities{}, nil
+				}
+			}
+		}
+		return types.LegacyLinuxNodeCapabilities(), nil
 	}
 	operatingSystem := kubeNode.Status.NodeInfo.OperatingSystem
 	if value := kubeNode.Labels[corev1.LabelOSStable]; value != "" {
@@ -4018,6 +4030,15 @@ func (s *DataStore) GetReadyNodeDiskForBackingImage(backingImage *longhorn.Backi
 	r := rand.New(rand.NewSource(time.Now().UnixNano()))
 	r.Shuffle(len(nodeList), func(i, j int) { nodeList[i], nodeList[j] = nodeList[j], nodeList[i] })
 	for _, node := range nodeList {
+		if kubeNode, err := s.GetKubernetesNodeRO(node.Name); err == nil && kubeNode != nil {
+			operatingSystem := kubeNode.Status.NodeInfo.OperatingSystem
+			if value := kubeNode.Labels[corev1.LabelOSStable]; value != "" {
+				operatingSystem = value
+			}
+			if strings.EqualFold(operatingSystem, "windows") {
+				continue
+			}
+		}
 		if !types.IsSelectorsInTags(node.Spec.Tags, backingImage.Spec.NodeSelector, allowEmptyNodeSelectorVolume) {
 			continue
 		}

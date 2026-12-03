@@ -763,6 +763,9 @@ func (c *BackingImageDataSourceController) generateBackingImageDataSourcePodMani
 		}
 	}
 
+	linuxNodeSelector := cloneStringMap(nodeSelector)
+	linuxNodeSelector[corev1.LabelOSStable] = "linux"
+
 	privileged := true
 	podSpec := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -775,7 +778,7 @@ func (c *BackingImageDataSourceController) generateBackingImageDataSourcePodMani
 		Spec: corev1.PodSpec{
 			ServiceAccountName: c.serviceAccount,
 			Tolerations:        util.GetDistinctTolerations(tolerations),
-			NodeSelector:       nodeSelector,
+			NodeSelector:       linuxNodeSelector,
 			PriorityClassName:  priorityClass.Value,
 			Containers: []corev1.Container{
 				{

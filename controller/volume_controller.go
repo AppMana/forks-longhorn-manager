@@ -3129,11 +3129,6 @@ func (c *VolumeController) validateVolumeRuntimeCapabilities(v *longhorn.Volume,
 		image = v.Spec.Image
 	}
 	requirements := types.ResolveVolumeRequirements(v)
-	frontendOS, err := c.getKubernetesNodeOS(v.Spec.NodeID)
-	if err != nil {
-		return err
-	}
-	requirements.Frontend = resolveFrontendRequirementsForNode(v, frontendOS)
 	engineNode := v.Spec.NodeID
 	if e != nil && e.Spec.NodeID != "" {
 		engineNode = e.Spec.NodeID
@@ -3141,8 +3136,15 @@ func (c *VolumeController) validateVolumeRuntimeCapabilities(v *longhorn.Volume,
 	if err := c.checkEngineImageNodeCapabilities(image, engineNode, "controller", requirements.Controller); err != nil {
 		return err
 	}
-	if err := c.checkEngineImageNodeCapabilities(image, v.Spec.NodeID, "frontend", requirements.Frontend); err != nil {
-		return err
+	if !v.Status.FrontendDisabled && !v.Spec.DisableFrontend {
+		frontendOS, err := c.getKubernetesNodeOS(v.Spec.NodeID)
+		if err != nil {
+			return err
+		}
+		requirements.Frontend = resolveFrontendRequirementsForNode(v, frontendOS)
+		if err := c.checkEngineImageNodeCapabilities(image, v.Spec.NodeID, "frontend", requirements.Frontend); err != nil {
+			return err
+		}
 	}
 	for _, replica := range rs {
 		if replica.Spec.NodeID == "" || replica.Spec.FailedAt != "" {
@@ -5062,6 +5064,16 @@ func (c *VolumeController) getKubernetesNodeOS(nodeID string) (string, error) {
 	}
 	node, err := c.ds.GetKubernetesNodeRO(nodeID)
 	if err != nil {
+		if datastore.ErrorIsNotFound(err) {
+			if lhNode, lhErr := c.ds.GetNodeRO(nodeID); lhErr == nil && lhNode != nil {
+				for _, disk := range lhNode.Spec.Disks {
+					if strings.Contains(disk.Path, ":") || strings.Contains(disk.Path, `\`) {
+						return "windows", nil
+					}
+				}
+			}
+			return "", nil
+		}
 		return "", errors.Wrapf(err, "failed to get Kubernetes node %v while resolving the engine frontend", nodeID)
 	}
 	return node.Labels[corev1.LabelOSStable], nil
@@ -7199,15 +7211,34 @@ func (c *VolumeController) isResponsibleFor(v *longhorn.Volume, defaultEngineIma
 		}
 	}
 
-	preferredOwnerDataEngineAvailable, err := c.ds.CheckDataEngineImageReadiness(defaultEngineImage, v.Spec.DataEngine, v.Spec.NodeID)
+	checkNodeVolumeControllerAvailable := func(nodeID string) (bool, error) {
+		ready, err := c.ds.CheckDataEngineImageReadiness(defaultEngineImage, v.Spec.DataEngine, nodeID)
+		if err != nil || !ready || nodeID == "" || !types.IsDataEngineV1(v.Spec.DataEngine) {
+			return ready, err
+		}
+		controllerReqs := types.ResolveVolumeRequirements(v).Controller
+		if len(controllerReqs) == 0 {
+			return true, nil
+		}
+		caps, err := c.ds.GetEngineImageNodeCapabilities(defaultEngineImage, nodeID)
+		if err != nil {
+			if datastore.ErrorIsNotFound(err) {
+				return true, nil
+			}
+			return false, err
+		}
+		return len(types.MissingCapabilities(caps.Controller, controllerReqs)) == 0, nil
+	}
+
+	preferredOwnerDataEngineAvailable, err := checkNodeVolumeControllerAvailable(v.Spec.NodeID)
 	if err != nil {
 		return false, err
 	}
-	currentOwnerDataEngineAvailable, err := c.ds.CheckDataEngineImageReadiness(defaultEngineImage, v.Spec.DataEngine, v.Status.OwnerID)
+	currentOwnerDataEngineAvailable, err := checkNodeVolumeControllerAvailable(v.Status.OwnerID)
 	if err != nil {
 		return false, err
 	}
-	currentNodeDataEngineAvailable, err := c.ds.CheckDataEngineImageReadiness(defaultEngineImage, v.Spec.DataEngine, c.controllerID)
+	currentNodeDataEngineAvailable, err := checkNodeVolumeControllerAvailable(c.controllerID)
 	if err != nil {
 		return false, err
 	}

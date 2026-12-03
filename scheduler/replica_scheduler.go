@@ -1515,6 +1515,17 @@ func (rcs *ReplicaScheduler) pickPreferredAttachableNodeForVolumeAttach(
 		if !imageReady {
 			continue
 		}
+		if types.IsDataEngineV1(volume.Spec.DataEngine) && volume.Spec.Image != "" {
+			if controllerReqs := types.ResolveVolumeRequirements(volume).Controller; len(controllerReqs) > 0 {
+				if caps, err := rcs.ds.GetEngineImageNodeCapabilities(volume.Spec.Image, nodeID); err == nil {
+					if len(types.MissingCapabilities(caps.Controller, controllerReqs)) > 0 {
+						continue
+					}
+				} else if !datastore.ErrorIsNotFound(err) {
+					return "", errors.Wrapf(err, "failed to check controller capabilities on node %v", nodeID)
+				}
+			}
+		}
 		if nodeID == preferredNodeID {
 			return preferredNodeID, nil
 		}

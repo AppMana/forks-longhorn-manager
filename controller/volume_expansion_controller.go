@@ -194,7 +194,15 @@ func (vec *VolumeExpansionController) reconcile(volName string) (err error) {
 	expandingAttachmentTicketID := longhorn.GetAttachmentTicketID(longhorn.AttacherTypeVolumeExpansionController, volName)
 
 	if vol.Status.ExpansionRequired {
-		createOrUpdateAttachmentTicket(va, expandingAttachmentTicketID, vol.Status.OwnerID, longhorn.FalseValue, longhorn.AttacherTypeVolumeExpansionController)
+		targetNodeID := vol.Status.CurrentNodeID
+		if targetNodeID == "" {
+			var err error
+			targetNodeID, err = pickFrontendCapableAttachmentNodeID(vec.ds, vol, vol.Status.OwnerID)
+			if err != nil {
+				return err
+			}
+		}
+		createOrUpdateAttachmentTicket(va, expandingAttachmentTicketID, targetNodeID, longhorn.FalseValue, longhorn.AttacherTypeVolumeExpansionController)
 	} else {
 		delete(va.Spec.AttachmentTickets, expandingAttachmentTicketID)
 	}

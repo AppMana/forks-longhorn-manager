@@ -490,6 +490,9 @@ func (c *SystemRestoreController) getLonghornServiceAccountName() (string, error
 }
 
 func (c *SystemRestoreController) isResponsibleFor(systemRestore *longhorn.SystemRestore) bool {
+	if kubeNode, err := c.ds.GetKubernetesNodeRO(c.controllerID); err == nil && isWindowsKubernetesNode(kubeNode) {
+		return false
+	}
 	return isControllerResponsibleFor(c.controllerID, c.ds, systemRestore.Name, "", systemRestore.Status.OwnerID)
 }
 

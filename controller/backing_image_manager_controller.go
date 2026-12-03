@@ -901,6 +901,9 @@ func (c *BackingImageManagerController) generateBackingImageManagerPodManifest(b
 		return nil, err
 	}
 
+	linuxNodeSelector := cloneStringMap(nodeSelector)
+	linuxNodeSelector[corev1.LabelOSStable] = "linux"
+
 	privileged := true
 	podSpec := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -913,7 +916,7 @@ func (c *BackingImageManagerController) generateBackingImageManagerPodManifest(b
 		Spec: corev1.PodSpec{
 			ServiceAccountName: c.serviceAccount,
 			Tolerations:        util.GetDistinctTolerations(tolerations),
-			NodeSelector:       nodeSelector,
+			NodeSelector:       linuxNodeSelector,
 			PriorityClassName:  priorityClass.Value,
 			Containers: []corev1.Container{
 				{
