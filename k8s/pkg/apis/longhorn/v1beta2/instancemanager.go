@@ -14,11 +14,12 @@ const (
 type InstanceManagerState string
 
 const (
-	InstanceManagerStateError    = InstanceManagerState("error")
-	InstanceManagerStateRunning  = InstanceManagerState("running")
-	InstanceManagerStateStopped  = InstanceManagerState("stopped")
-	InstanceManagerStateStarting = InstanceManagerState("starting")
-	InstanceManagerStateUnknown  = InstanceManagerState("unknown")
+	InstanceManagerStateError     = InstanceManagerState("error")
+	InstanceManagerStateRunning   = InstanceManagerState("running")
+	InstanceManagerStateStopped   = InstanceManagerState("stopped")
+	InstanceManagerStateStarting  = InstanceManagerState("starting")
+	InstanceManagerStateUpgrading = InstanceManagerState("upgrading")
+	InstanceManagerStateUnknown   = InstanceManagerState("unknown")
 )
 
 const (
@@ -29,11 +30,12 @@ const (
 	InstanceManagerConditionReasonNodeDown          = "Down"
 	InstanceManagerConditionReasonNodeUnschedulable = "Unschedulable"
 
-	InstanceManagerConditionReasonPodDeleting = "Deleting"
-	InstanceManagerConditionReasonPodFailed   = "Failed"
-	InstanceManagerConditionReasonPodNotFound = "NotFound"
-	InstanceManagerConditionReasonPodRunning  = "Running"
-	InstanceManagerConditionReasonPodStarting = "Starting"
+	InstanceManagerConditionReasonPodDeleting  = "Deleting"
+	InstanceManagerConditionReasonPodFailed    = "Failed"
+	InstanceManagerConditionReasonPodNotFound  = "NotFound"
+	InstanceManagerConditionReasonPodRunning   = "Running"
+	InstanceManagerConditionReasonPodStarting  = "Starting"
+	InstanceManagerConditionReasonPodUpgrading = "Upgrading"
 
 	InstanceManagerConditionReasonSettingNotSynced = "SettingNotSynced"
 )
@@ -178,6 +180,19 @@ type InstanceProcessStatus struct {
 type V2DataEngineSpec struct {
 	// +optional
 	CPUMask string `json:"cpuMask"`
+
+	// CPUIsolationEnabled overrides the cluster-wide
+	// data-engine-cpu-isolation-enabled setting for this instance manager.
+	// "true"  -> pass --enable-irq-affinity and --enable-workqueue-affinity
+	//            to start-spdk-tgt (steer host IRQs and unbound kernel
+	//            workqueues away from the SPDK reactor CPUs).
+	// "false" -> do not pass the flags.
+	// ""      -> inherit the global setting value.
+	// This field is ignored when interrupt mode is enabled, since the SPDK
+	// reactors no longer busy-poll and CPU isolation is always disabled.
+	// +optional
+	// +kubebuilder:validation:Enum="";"true";"false"
+	CPUIsolationEnabled string `json:"cpuIsolationEnabled"`
 }
 
 type DataEngineSpec struct {
@@ -202,6 +217,8 @@ type InstanceManagerSpec struct {
 type V2DataEngineStatus struct {
 	// +optional
 	CPUMask string `json:"cpuMask"`
+	// +optional
+	CPUCoreNumber int64 `json:"cpuCoreNumber"`
 
 	// InterruptModeEnabled indicates whether the V2 data engine is running in
 	// interrupt mode (true) or polling mode (false). Set by Longhorn manager;
@@ -234,6 +251,12 @@ type InstanceManagerStatus struct {
 	// +optional
 	// +nullable
 	InstanceReplicas map[string]InstanceProcess `json:"instanceReplicas,omitempty"`
+	// +optional
+	// +nullable
+	InstanceShards map[string]InstanceProcess `json:"instanceShards,omitempty"`
+	// +optional
+	// +nullable
+	InstanceShardGroups map[string]InstanceProcess `json:"instanceShardGroups,omitempty"`
 	// +optional
 	// +nullable
 	BackingImages map[string]BackingImageV2CopyInfo `json:"backingImages"`

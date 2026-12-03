@@ -39,13 +39,18 @@ type LonghornV1beta2Interface interface {
 	EngineFrontendsGetter
 	EngineImagesGetter
 	InstanceManagersGetter
+	InstanceManagerUpgradesGetter
+	InstanceManagerUpgradeControlsGetter
 	NodesGetter
 	OrphansGetter
 	RecurringJobsGetter
 	ReplicasGetter
 	SettingsGetter
+	ShardsGetter
+	ShardGroupsGetter
 	ShareManagersGetter
 	SnapshotsGetter
+	SnapshotGroupsGetter
 	SupportBundlesGetter
 	SystemBackupsGetter
 	SystemRestoresGetter
@@ -102,6 +107,14 @@ func (c *LonghornV1beta2Client) InstanceManagers(namespace string) InstanceManag
 	return newInstanceManagers(c, namespace)
 }
 
+func (c *LonghornV1beta2Client) InstanceManagerUpgrades(namespace string) InstanceManagerUpgradeInterface {
+	return newInstanceManagerUpgrades(c, namespace)
+}
+
+func (c *LonghornV1beta2Client) InstanceManagerUpgradeControls(namespace string) InstanceManagerUpgradeControlInterface {
+	return newInstanceManagerUpgradeControls(c, namespace)
+}
+
 func (c *LonghornV1beta2Client) Nodes(namespace string) NodeInterface {
 	return newNodes(c, namespace)
 }
@@ -122,12 +135,24 @@ func (c *LonghornV1beta2Client) Settings(namespace string) SettingInterface {
 	return newSettings(c, namespace)
 }
 
+func (c *LonghornV1beta2Client) Shards(namespace string) ShardInterface {
+	return newShards(c, namespace)
+}
+
+func (c *LonghornV1beta2Client) ShardGroups(namespace string) ShardGroupInterface {
+	return newShardGroups(c, namespace)
+}
+
 func (c *LonghornV1beta2Client) ShareManagers(namespace string) ShareManagerInterface {
 	return newShareManagers(c, namespace)
 }
 
 func (c *LonghornV1beta2Client) Snapshots(namespace string) SnapshotInterface {
 	return newSnapshots(c, namespace)
+}
+
+func (c *LonghornV1beta2Client) SnapshotGroups(namespace string) SnapshotGroupInterface {
+	return newSnapshotGroups(c, namespace)
 }
 
 func (c *LonghornV1beta2Client) SupportBundles(namespace string) SupportBundleInterface {

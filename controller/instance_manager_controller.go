@@ -38,6 +38,7 @@ import (
 
 	lhns "github.com/longhorn/go-common-libs/ns"
 	imapi "github.com/longhorn/longhorn-instance-manager/pkg/api"
+	imtypes "github.com/longhorn/longhorn-instance-manager/pkg/types"
 
 	"github.com/longhorn/longhorn-manager/datastore"
 	"github.com/longhorn/longhorn-manager/engineapi"
@@ -45,6 +46,10 @@ import (
 	"github.com/longhorn/longhorn-manager/util"
 
 	longhorn "github.com/longhorn/longhorn-manager/k8s/pkg/apis/longhorn/v1beta2"
+)
+
+const (
+	livenessProbeScript = "/usr/local/bin/instance-manager-liveness-probe"
 )
 
 var (
@@ -193,12 +198,16 @@ func NewInstanceManagerController(
 		cache.FilteringResourceEventHandler{
 			FilterFunc: imc.isResponsibleForSetting,
 			Handler: cache.ResourceEventHandlerFuncs{
+				AddFunc:    imc.enqueueSettingChange,
 				UpdateFunc: func(old, cur interface{}) { imc.enqueueSettingChange(cur) },
+				DeleteFunc: imc.enqueueSettingChange,
 			},
 		}, 0); err != nil {
 		return nil, err
 	}
 	imc.cacheSyncs = append(imc.cacheSyncs, ds.SettingInformer.HasSynced)
+	imc.cacheSyncs = append(imc.cacheSyncs, ds.InstanceManagerUpgradeInformer.HasSynced)
+	imc.cacheSyncs = append(imc.cacheSyncs, ds.InstanceManagerUpgradeControlInformer.HasSynced)
 
 	return imc, nil
 }
@@ -219,10 +228,16 @@ func (imc *InstanceManagerController) isResponsibleForSetting(obj interface{}) b
 	}
 
 	return types.SettingName(setting.Name) == types.SettingNameKubernetesClusterAutoscalerEnabled ||
+		types.SettingName(setting.Name) == types.SettingNameAllowInstanceManagerAutomaticUpgrade ||
+		types.SettingName(setting.Name) == types.SettingNameInstanceManagerUpgradeStartTime ||
 		types.SettingName(setting.Name) == types.SettingNameDataEngineCPUMask ||
+		types.SettingName(setting.Name) == types.SettingNameDataEngineIobufLargePoolSize ||
+		types.SettingName(setting.Name) == types.SettingNameDataEngineIobufSmallPoolSize ||
 		types.SettingName(setting.Name) == types.SettingNameOrphanResourceAutoDeletion ||
 		types.SettingName(setting.Name) == types.SettingNameDataEngineHugepageEnabled ||
-		types.SettingName(setting.Name) == types.SettingNameDataEngineMemorySize
+		types.SettingName(setting.Name) == types.SettingNameDataEngineMemorySize ||
+		types.SettingName(setting.Name) == types.SettingNameDataEngineInterruptModeEnabled ||
+		types.SettingName(setting.Name) == types.SettingNameDataEngineCPUIsolationEnabled
 }
 
 func isInstanceManagerPod(obj interface{}) bool {
@@ -412,6 +427,10 @@ func (imc *InstanceManagerController) syncInstanceManager(key string) (err error
 		return err
 	}
 
+	if err := imc.syncInstanceManagerUpgrade(im); err != nil {
+		return err
+	}
+
 	if err := imc.syncMonitor(im); err != nil {
 		return err
 	}
@@ -453,6 +472,56 @@ func (imc *InstanceManagerController) canProceedWithInstanceManagerSync(currentI
 	return currentIm.Spec.Image == defaultInstanceManagerImage, nil
 }
 
+func (imc *InstanceManagerController) syncInPlaceUpgradedInstanceManagerPod(im *longhorn.InstanceManager, imu *longhorn.InstanceManagerUpgrade) (bool, error) {
+	if !types.IsDataEngineV2(im.Spec.DataEngine) || im.Spec.Type != longhorn.InstanceManagerTypeAllInOne {
+		return false, nil
+	}
+	if imu == nil {
+		return false, nil
+	}
+
+	pod, err := imc.ds.GetPod(im.Name)
+	if err != nil {
+		return true, err
+	}
+	if pod == nil {
+		return false, nil
+	}
+
+	currentImage := getInstanceManagerPodImage(pod, "instance-manager")
+	if currentImage == "" || currentImage == im.Spec.Image {
+		return true, nil
+	}
+
+	patch := []byte(fmt.Sprintf(`{"spec":{"containers":[{"name":%q,"image":%q}]}}`, "instance-manager", im.Spec.Image))
+	if _, err := imc.ds.PatchPod(pod.Name, patch); err != nil {
+		return true, errors.Wrapf(err, "failed to patch instance manager pod %v image from %v to %v", pod.Name, currentImage, im.Spec.Image)
+	}
+
+	getLoggerForInstanceManager(imc.logger, im).Infof("Patched instance manager pod %v image from %v to %v for instance manager upgrade %v",
+		pod.Name, currentImage, im.Spec.Image, imu.Name)
+	return true, nil
+}
+
+func isInstanceManagerUpgradeTransientPodState(pod *corev1.Pod) bool {
+	if pod == nil || pod.DeletionTimestamp != nil {
+		return false
+	}
+
+	switch pod.Status.Phase {
+	case corev1.PodPending:
+		return true
+	case corev1.PodRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+func shouldRecreateInstanceManagerPodDuringInstanceManagerUpgrade(pod *corev1.Pod) bool {
+	return !isInstanceManagerUpgradeTransientPodState(pod)
+}
+
 // syncStatusWithPod updates the InstanceManager based on the pod current phase only,
 // regardless of the InstanceManager previous status.
 func (imc *InstanceManagerController) syncStatusWithPod(im *longhorn.InstanceManager) error {
@@ -469,8 +538,18 @@ func (imc *InstanceManagerController) syncStatusWithPod(im *longhorn.InstanceMan
 	if err != nil {
 		return errors.Wrapf(err, "failed get pod for instance manager %v", im.Name)
 	}
+	imu, err := imc.ds.GetPendingOrActiveInstanceManagerUpgradeByNodeAndImageRO(im.Spec.NodeID, im.Spec.Image)
+	if err != nil {
+		return err
+	}
 
 	if pod == nil {
+		if imu != nil {
+			im.Status.CurrentState = longhorn.InstanceManagerStateUpgrading
+			im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
+				longhorn.ConditionStatusFalse, longhorn.InstanceManagerConditionReasonPodUpgrading, "")
+			return nil
+		}
 		im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
 			longhorn.ConditionStatusFalse, longhorn.InstanceManagerConditionReasonPodNotFound, "")
 		if im.Status.CurrentState == "" || im.Status.CurrentState == longhorn.InstanceManagerStateStopped {
@@ -485,6 +564,12 @@ func (imc *InstanceManagerController) syncStatusWithPod(im *longhorn.InstanceMan
 
 	// By design instance manager pods should not be terminated.
 	if pod.DeletionTimestamp != nil {
+		if imu != nil {
+			im.Status.CurrentState = longhorn.InstanceManagerStateUpgrading
+			im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
+				longhorn.ConditionStatusFalse, longhorn.InstanceManagerConditionReasonPodUpgrading, "")
+			return nil
+		}
 		imc.logger.Warnf("Instance manager pod %v is being deleted, updating the instance manager state from %s to error", im.Name, im.Status.CurrentState)
 		im.Status.CurrentState = longhorn.InstanceManagerStateError
 		im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
@@ -495,7 +580,13 @@ func (imc *InstanceManagerController) syncStatusWithPod(im *longhorn.InstanceMan
 	// Blindly update the state based on the pod phase.
 	switch pod.Status.Phase {
 	case corev1.PodPending:
-		im.Status.CurrentState = longhorn.InstanceManagerStateStarting
+		if imu != nil {
+			im.Status.CurrentState = longhorn.InstanceManagerStateUpgrading
+			im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
+				longhorn.ConditionStatusFalse, longhorn.InstanceManagerConditionReasonPodUpgrading, "")
+		} else {
+			im.Status.CurrentState = longhorn.InstanceManagerStateStarting
+		}
 	case corev1.PodRunning:
 		isReady := true
 		// Make sure readiness probe has passed.
@@ -509,11 +600,23 @@ func (imc *InstanceManagerController) syncStatusWithPod(im *longhorn.InstanceMan
 			im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
 				longhorn.ConditionStatusTrue, longhorn.InstanceManagerConditionReasonPodRunning, "")
 		} else {
-			im.Status.CurrentState = longhorn.InstanceManagerStateStarting
-			im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
-				longhorn.ConditionStatusFalse, longhorn.InstanceManagerConditionReasonPodStarting, "")
+			if imu != nil {
+				im.Status.CurrentState = longhorn.InstanceManagerStateUpgrading
+				im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
+					longhorn.ConditionStatusFalse, longhorn.InstanceManagerConditionReasonPodUpgrading, "")
+			} else {
+				im.Status.CurrentState = longhorn.InstanceManagerStateStarting
+				im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
+					longhorn.ConditionStatusFalse, longhorn.InstanceManagerConditionReasonPodStarting, "")
+			}
 		}
 	default:
+		if imu != nil {
+			im.Status.CurrentState = longhorn.InstanceManagerStateUpgrading
+			im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
+				longhorn.ConditionStatusFalse, longhorn.InstanceManagerConditionReasonPodUpgrading, "")
+			return nil
+		}
 		imc.logger.Warnf("Instance manager pod %v is in phase %s, updating the instance manager state from %s to error", im.Name, pod.Status.Phase, im.Status.CurrentState)
 		im.Status.CurrentState = longhorn.InstanceManagerStateError
 		im.Status.Conditions = types.SetCondition(im.Status.Conditions, longhorn.InstanceManagerConditionTypePodReady,
@@ -548,27 +651,49 @@ func (imc *InstanceManagerController) syncStatusWithNode(im *longhorn.InstanceMa
 // syncInstanceStatus sets the status of instances in special cases independent of InstanceManagerMonitor (e.g. when
 // InstanceManagerMonitor isn't running yet).
 func (imc *InstanceManagerController) syncInstanceStatus(im *longhorn.InstanceManager) error {
-	if im.Status.CurrentState == longhorn.InstanceManagerStateStopped ||
-		im.Status.CurrentState == longhorn.InstanceManagerStateError ||
-		im.Status.CurrentState == longhorn.InstanceManagerStateStarting {
+	switch im.Status.CurrentState {
+	case longhorn.InstanceManagerStateStopped,
+		longhorn.InstanceManagerStateError,
+		longhorn.InstanceManagerStateStarting:
 		// In these states, instance processes either are not running or will soon not be running.
 		// This step prevents other controllers from being confused by stale information.
 		// InstanceManagerMonitor will change this when/if it polls.
 		im.Status.InstanceEngines = nil
 		im.Status.InstanceEngineFrontends = nil
 		im.Status.InstanceReplicas = nil
+		im.Status.InstanceShards = nil
+		im.Status.InstanceShardGroups = nil
+		im.Status.BackingImages = nil
+	case longhorn.InstanceManagerStateUpgrading:
+		// A v2 EngineFrontend runs in the kernel on the source node and survives
+		// the instance manager pod restart. Keep its last observed process status
+		// so the EngineFrontend controller does not mistake this upgrade window for
+		// a missing frontend process.
+		im.Status.InstanceEngines = nil
+		im.Status.InstanceReplicas = nil
+		im.Status.InstanceShards = nil
+		im.Status.InstanceShardGroups = nil
 		im.Status.BackingImages = nil
 	}
 	return nil
 }
 
-func (imc *InstanceManagerController) isDateEngineCPUMaskApplied(im *longhorn.InstanceManager) (bool, error) {
+func (imc *InstanceManagerController) isDateEngineCPUMaskCoreNumberApplied(im *longhorn.InstanceManager) (bool, error) {
 	if types.IsDataEngineV1(im.Spec.DataEngine) {
 		return true, nil
 	}
 
 	if im.Status.CurrentState != longhorn.InstanceManagerStateRunning {
 		return true, nil
+	}
+
+	spdkCoreNumber, err := imc.ds.GetSettingAsIntByDataEngine(types.SettingNameDataEngineNumberOfCPUCores, im.Spec.DataEngine)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to get %v setting for checking data engine CPU mask", types.SettingNameDataEngineNumberOfCPUCores)
+	}
+
+	if spdkCoreNumber > 0 {
+		return im.Status.DataEngineStatus.V2.CPUCoreNumber == spdkCoreNumber, nil
 	}
 
 	if im.Spec.DataEngineSpec.V2.CPUMask != "" {
@@ -646,7 +771,26 @@ func (imc *InstanceManagerController) syncLogSettingsToInstanceManagerPod(im *lo
 func (imc *InstanceManagerController) handlePod(im *longhorn.InstanceManager) error {
 	log := getLoggerForInstanceManager(imc.logger, im)
 
-	err := imc.annotateCASafeToEvict(im)
+	imu, err := imc.ds.GetPendingOrActiveInstanceManagerUpgradeByNodeAndImageRO(im.Spec.NodeID, im.Spec.Image)
+	if err != nil {
+		return err
+	}
+
+	instanceManagerUpgradeInProgress, err := imc.syncInPlaceUpgradedInstanceManagerPod(im, imu)
+	if err != nil {
+		return err
+	}
+	instanceManagerUpgradeInProgress = instanceManagerUpgradeInProgress || imu != nil
+
+	pod, err := imc.ds.GetPodRO(im.Namespace, im.Name)
+	if err != nil {
+		return errors.Wrapf(err, "failed to get pod for instance manager %v", im.Name)
+	}
+	if instanceManagerUpgradeInProgress && isInstanceManagerUpgradeTransientPodState(pod) {
+		return nil
+	}
+
+	err = imc.annotateCASafeToEvict(im)
 	if err != nil {
 		return err
 	}
@@ -663,7 +807,7 @@ func (imc *InstanceManagerController) handlePod(im *longhorn.InstanceManager) er
 		log.WithError(err).Warnf("Failed to sync log settings to instance manager pod %v", im.Name)
 	}
 
-	dataEngineCPUMaskIsApplied, err := imc.isDateEngineCPUMaskApplied(im)
+	dataEngineCPUMaskIsApplied, err := imc.isDateEngineCPUMaskCoreNumberApplied(im)
 	if err != nil {
 		log.WithError(err).Warnf("Failed to sync date engine CPU mask to instance manager pod %v", im.Name)
 	}
@@ -687,6 +831,8 @@ func (imc *InstanceManagerController) handlePod(im *longhorn.InstanceManager) er
 		return err
 	}
 
+	recreatePodDuringInstanceManagerUpgrade := instanceManagerUpgradeInProgress && shouldRecreateInstanceManagerPodDuringInstanceManagerUpgrade(pod)
+
 	// When hugepage settings are not synced and the pod is eligible for deletion,
 	// decide whether to block or allow based on node hugepage capacity.
 	if !hugepageSettingsSynced && !isPodDeletedOrNotRunning && !areInstancesRunningInPod {
@@ -706,7 +852,8 @@ func (imc *InstanceManagerController) handlePod(im *longhorn.InstanceManager) er
 			longhorn.ConditionStatusFalse, longhorn.InstanceManagerConditionReasonSettingNotSynced, fmt.Sprintf("Settings %v are not synced", unSyncedSettings))
 	}
 
-	isPodDeletionNotRequired := (isSettingSynced && dataEngineCPUMaskIsApplied && hugepageSettingApplied) || areInstancesRunningInPod || isPodDeletedOrNotRunning
+	isPodDeletionNotRequired := !recreatePodDuringInstanceManagerUpgrade &&
+		((isSettingSynced && dataEngineCPUMaskIsApplied && hugepageSettingApplied) || areInstancesRunningInPod || isPodDeletedOrNotRunning)
 	if im.Status.CurrentState != longhorn.InstanceManagerStateError &&
 		im.Status.CurrentState != longhorn.InstanceManagerStateStopped &&
 		isPodDeletionNotRequired {
@@ -791,6 +938,9 @@ func (imc *InstanceManagerController) annotateCASafeToEvict(im *longhorn.Instanc
 }
 
 func (imc *InstanceManagerController) areDangerZoneSettingsSyncedToIMPod(im *longhorn.InstanceManager) (isSynced bool, unSyncedDangerSettings []types.SettingName, isPodDeletedOrNotRunning, areInstancesRunningInPod bool, err error) {
+	if im.Status.CurrentState == longhorn.InstanceManagerStateUpgrading {
+		return true, nil, true, false, nil
+	}
 	if im.Status.CurrentState != longhorn.InstanceManagerStateRunning {
 		return false, nil, true, false, nil
 	}
@@ -838,6 +988,12 @@ func (imc *InstanceManagerController) areDangerZoneSettingsSyncedToIMPod(im *lon
 			}
 		case types.SettingNameDataEngineInterruptModeEnabled:
 			isSettingSynced, err = imc.isSettingInterruptModeEnabledSynced(setting, im)
+		case types.SettingNameDataEngineIobufLargePoolSize:
+			isSettingSynced, err = imc.isSettingIobufLargePoolSizeSynced(im, pod)
+		case types.SettingNameDataEngineIobufSmallPoolSize:
+			isSettingSynced, err = imc.isSettingIobufSmallPoolSizeSynced(im, pod)
+		case types.SettingNameDataEngineCPUIsolationEnabled:
+			isSettingSynced, err = imc.isSettingCPUIsolationEnabledSynced(setting, im, pod)
 		}
 		if err != nil {
 			return false, nil, false, false, err
@@ -999,6 +1155,76 @@ func (imc *InstanceManagerController) isSettingInterruptModeEnabledSynced(settin
 	return im.Status.DataEngineStatus.V2.InterruptModeEnabled == settingValue, nil
 }
 
+// resolveCPUIsolationEnabled returns the effective CPU-isolation-enabled value
+// for a V2 instance manager, in the following order of precedence:
+//
+//  1. Interrupt mode: CPU isolation only protects busy-polling SPDK reactors from
+//     being preempted, so it is disabled whenever the SPDK target runs in
+//     interrupt mode, regardless of any other input.
+//  2. The per-IM Spec.DataEngineSpec.V2.CPUIsolationEnabled field:
+//     "true" -> enabled, "false" -> disabled, "" -> fall through.
+//  3. The cluster-wide data-engine-cpu-isolation-enabled setting.
+func (imc *InstanceManagerController) resolveCPUIsolationEnabled(im *longhorn.InstanceManager) (bool, error) {
+	interruptMode, err := imc.ds.GetSettingValueExistedByDataEngine(types.SettingNameDataEngineInterruptModeEnabled, im.Spec.DataEngine)
+	if err != nil {
+		return false, err
+	}
+	if interruptMode == longhorn.TrueValue {
+		return false, nil
+	}
+
+	switch im.Spec.DataEngineSpec.V2.CPUIsolationEnabled {
+	case longhorn.TrueValue:
+		return true, nil
+	case longhorn.FalseValue:
+		return false, nil
+	}
+
+	val, err := imc.ds.GetSettingValueExistedByDataEngine(types.SettingNameDataEngineCPUIsolationEnabled, im.Spec.DataEngine)
+	if err != nil {
+		return false, err
+	}
+	return val == longhorn.TrueValue, nil
+}
+
+// isSettingCPUIsolationEnabledSynced returns true if the effective CPU-isolation
+// value (see resolveCPUIsolationEnabled) matches what the V2 instance-manager
+// pod was started with. The pod
+// always receives --longhorn-control-path (so we can reconcile stale state
+// across restarts even after toggling off); the actual toggle is the presence
+// of --enable-irq-affinity, --enable-workqueue-affinity, AND --enable-rps in the
+// pod's args. All flags are set together, so the effective state is "enabled"
+// only when all are present.
+func (imc *InstanceManagerController) isSettingCPUIsolationEnabledSynced(setting *longhorn.Setting, im *longhorn.InstanceManager, pod *corev1.Pod) (bool, error) {
+	if types.IsDataEngineV1(im.Spec.DataEngine) {
+		return true, nil
+	}
+	if pod == nil || len(pod.Spec.Containers) == 0 {
+		return true, nil
+	}
+
+	wantEnabled, err := imc.resolveCPUIsolationEnabled(im)
+	if err != nil {
+		return false, err
+	}
+
+	hasIRQFlag := false
+	hasWorkqueueFlag := false
+	hasRPSFlag := false
+	for _, a := range pod.Spec.Containers[0].Args {
+		switch a {
+		case "--enable-irq-affinity":
+			hasIRQFlag = true
+		case "--enable-workqueue-affinity":
+			hasWorkqueueFlag = true
+		case "--enable-rps":
+			hasRPSFlag = true
+		}
+	}
+	hasEnabled := hasIRQFlag && hasWorkqueueFlag && hasRPSFlag
+	return wantEnabled == hasEnabled, nil
+}
+
 // isHugepageSettingApplied checks whether hugepage-related settings are effectively
 // applied to the IM pod. It returns:
 //   - applied: true if the pod should be considered safe to keep (settings synced,
@@ -1153,6 +1379,56 @@ func (imc *InstanceManagerController) nodeHasEnoughHugepageTotalCapacity(im *lon
 	}
 
 	return hugepages2MiAllocatable.Cmp(requiredHugePages) >= 0, nil
+}
+
+// isSettingIobufLargePoolSizeSynced checks whether the pod's --spdk-iobuf-large-pool-size
+// argument matches the current setting. A value not greater than SPDK's default
+// (types.SpdkDefaultIobufLargePoolSize) means the flag is omitted from the pod args, so an
+// absent flag is considered synced; this prevents recreating existing pods that predate the setting.
+func (imc *InstanceManagerController) isSettingIobufLargePoolSizeSynced(im *longhorn.InstanceManager, pod *corev1.Pod) (bool, error) {
+	if types.IsDataEngineV1(im.Spec.DataEngine) {
+		return true, nil
+	}
+
+	if len(pod.Spec.Containers) == 0 {
+		return false, nil
+	}
+
+	iobufLargePoolSize, err := imc.ds.GetSettingAsIntByDataEngine(types.SettingNameDataEngineIobufLargePoolSize, im.Spec.DataEngine)
+	if err != nil {
+		return false, err
+	}
+
+	expected := ""
+	if iobufLargePoolSize > types.SpdkDefaultIobufLargePoolSize {
+		expected = fmt.Sprintf("%d", iobufLargePoolSize)
+	}
+	current := getContainerArgValue(pod.Spec.Containers[0].Args, "--spdk-iobuf-large-pool-size")
+	return current == expected, nil
+}
+
+// isSettingIobufSmallPoolSizeSynced checks the pod's --spdk-iobuf-small-pool-size against the
+// setting. At or below the SPDK default the flag is omitted, so an absent flag is synced.
+func (imc *InstanceManagerController) isSettingIobufSmallPoolSizeSynced(im *longhorn.InstanceManager, pod *corev1.Pod) (bool, error) {
+	if types.IsDataEngineV1(im.Spec.DataEngine) {
+		return true, nil
+	}
+
+	if len(pod.Spec.Containers) == 0 {
+		return false, nil
+	}
+
+	iobufSmallPoolSize, err := imc.ds.GetSettingAsIntByDataEngine(types.SettingNameDataEngineIobufSmallPoolSize, im.Spec.DataEngine)
+	if err != nil {
+		return false, err
+	}
+
+	expected := ""
+	if iobufSmallPoolSize > types.SpdkDefaultIobufSmallPoolSize {
+		expected = fmt.Sprintf("%d", iobufSmallPoolSize)
+	}
+	current := getContainerArgValue(pod.Spec.Containers[0].Args, "--spdk-iobuf-small-pool-size")
+	return current == expected, nil
 }
 
 func (imc *InstanceManagerController) syncInstanceManagerAPIVersion(im *longhorn.InstanceManager) error {
@@ -1804,38 +2080,18 @@ func (imc *InstanceManagerController) setPodExtraAnnotations(podSpec *corev1.Pod
 	return nil
 }
 
-func getLivenessProbeCommand(dataEngine longhorn.DataEngineType) string {
-	var livenessProbes []string
+// getLivenessProbeCommand returns the command string for the liveness probe of the instance manager pod.
+//
+// podProbeTimeout is used to set the timeout for the probe command (nc) and it should be between TimeoutSeconds and PeriodSeconds to avoid false alarms and accumulate pending nc processes.
+func getLivenessProbeCommand(dataEngine longhorn.DataEngineType, podProbeTimeout int64) string {
+	var livenessProbes = []string{livenessProbeScript}
 
-	ports := []int{
-		engineapi.InstanceManagerProcessManagerServiceDefaultPort,
-		engineapi.InstanceManagerProxyServiceDefaultPort,
-		engineapi.InstanceManagerDiskServiceDefaultPort,
-		engineapi.InstanceManagerInstanceServiceDefaultPort,
-	}
-	for _, port := range ports {
-		livenessProbes = append(livenessProbes, fmt.Sprintf("nc -zv localhost %d > /dev/null 2>&1", port))
-	}
+	livenessProbes = append(livenessProbes, "--timeout", fmt.Sprintf("%d", podProbeTimeout))
 	if types.IsDataEngineV2(dataEngine) {
-		livenessProbes = append(livenessProbes, fmt.Sprintf("nc -zv localhost %d > /dev/null 2>&1", engineapi.InstanceManagerSpdkServiceDefaultPort))
-
-		// For v2, also verify:
-		// 1. spdk_tgt process exists.
-		// 2. spdk_tgt is not stuck in a stopped/traced state (for example, after SIGSTOP).
-		processProbe := `
-pids=$(pgrep -f '^spdk_tgt') &&
-[ -n "$pids" ] &&
-status=0 &&
-for pid in $pids; do
-  state=$(awk '/^State:/ {print $2}' /proc/$pid/status 2>/dev/null)
-  [ -n "$state" ] || status=1
-  [ "$state" != "T" ] && [ "$state" != "t" ] || status=1
-done
-test $status -eq 0
-`
-		livenessProbes = append(livenessProbes, processProbe)
+		livenessProbes = append(livenessProbes, "--data-engine", "v2")
 	}
-	return strings.Join(livenessProbes, " && ")
+
+	return strings.Join(livenessProbes, " ")
 }
 
 func (imc *InstanceManagerController) getLogPath() (string, error) {
@@ -1903,20 +2159,31 @@ func (imc *InstanceManagerController) createInstanceManagerPodSpec(im *longhorn.
 			logFlags = strings.ToLower(logFlagsSetting)
 		}
 
-		// CPU mask is required for SPDK.
-		cpuMask := im.Spec.DataEngineSpec.V2.CPUMask
-		if cpuMask == "" {
-			value, err := imc.ds.GetSettingValueExistedByDataEngine(types.SettingNameDataEngineCPUMask, dataEngine)
-			if err != nil {
-				return nil, err
-			}
+		spdkCoreNumber, err := imc.ds.GetSettingAsIntByDataEngine(types.SettingNameDataEngineNumberOfCPUCores, im.Spec.DataEngine)
+		if err != nil {
+			return nil, err
+		}
+		dynamicCPUPinningEnabled := spdkCoreNumber != 0
 
-			cpuMask = value
+		// CPU mask is required for SPDK.
+		cpuMask := ""
+		if !dynamicCPUPinningEnabled {
+			cpuMask = im.Spec.DataEngineSpec.V2.CPUMask
 			if cpuMask == "" {
-				return nil, fmt.Errorf("failed to get CPU mask setting for data engine %v", dataEngine)
+				value, err := imc.ds.GetSettingValueExistedByDataEngine(types.SettingNameDataEngineCPUMask, dataEngine)
+				if err != nil {
+					return nil, err
+				}
+
+				cpuMask = value
+				if cpuMask == "" {
+					return nil, fmt.Errorf("failed to get CPU mask setting for data engine %v", dataEngine)
+				}
 			}
 		}
+		// When CPU-manager-based pinning is enabled, SPDK CPUs are determined at runtime inside the IM pod (cpuMask may be empty here).
 		im.Status.DataEngineStatus.V2.CPUMask = cpuMask
+		im.Status.DataEngineStatus.V2.CPUCoreNumber = spdkCoreNumber
 
 		// Hugepage or legacy memory preallocation is required for SPDK.
 		hugepageEnabled, err := imc.ds.GetSettingAsBoolByDataEngine(types.SettingNameDataEngineHugepageEnabled, im.Spec.DataEngine)
@@ -1937,15 +2204,42 @@ func (imc *InstanceManagerController) createInstanceManagerPodSpec(im *longhorn.
 			hugepage = memory
 		}
 
+		// iobuf large pool size (large_pool_count) for the SPDK target. A value not
+		// greater than SPDK's built-in default (types.SpdkDefaultIobufLargePoolSize) is
+		// a no-op, so the flag is omitted and behavior is unchanged. A larger value is
+		// consumed by the instance-manager launch wrapper, which generates an SPDK
+		// startup JSON config (the iobuf pool can only be sized during spdk_tgt startup).
+		iobufLargePoolSize, err := imc.ds.GetSettingAsIntByDataEngine(types.SettingNameDataEngineIobufLargePoolSize, dataEngine)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to get %v setting", types.SettingNameDataEngineIobufLargePoolSize)
+		}
+
+		// iobuf small pool size (small_pool_count), handled the same way as the large pool above.
+		iobufSmallPoolSize, err := imc.ds.GetSettingAsIntByDataEngine(types.SettingNameDataEngineIobufSmallPoolSize, dataEngine)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to get %v setting", types.SettingNameDataEngineIobufSmallPoolSize)
+		}
+
 		args := []string{
-			"instance-manager",
+			"start-spdk-tgt",
 			"--spdk-log", logFlags,
 			"--spdk-cpumask", cpuMask,
+			"--spdk-core-number", fmt.Sprintf("%d", spdkCoreNumber),
 			"--spdk-memory-size", fmt.Sprintf("%d", memory),
+		}
+		// Must precede "daemon" so the launch wrapper consumes it as an SPDK option.
+		if iobufLargePoolSize > types.SpdkDefaultIobufLargePoolSize {
+			args = append(args, "--spdk-iobuf-large-pool-size", fmt.Sprintf("%d", iobufLargePoolSize))
+		}
+		if iobufSmallPoolSize > types.SpdkDefaultIobufSmallPoolSize {
+			args = append(args, "--spdk-iobuf-small-pool-size", fmt.Sprintf("%d", iobufSmallPoolSize))
+		}
+		args = append(args,
+			"--longhorn-control-path", types.DefaultControlPath,
 			"--enable-spdk", "--debug",
 			"daemon",
 			"--spdk-enabled",
-			"--listen", fmt.Sprintf("0.0.0.0:%d", engineapi.InstanceManagerProcessManagerServiceDefaultPort)}
+			"--listen", fmt.Sprintf("0.0.0.0:%d", engineapi.InstanceManagerProcessManagerServiceDefaultPort))
 
 		interruptMode, err := imc.ds.GetSettingValueExistedByDataEngine(types.SettingNameDataEngineInterruptModeEnabled, dataEngine)
 		if err != nil {
@@ -1956,6 +2250,17 @@ func (imc *InstanceManagerController) createInstanceManagerPodSpec(im *longhorn.
 
 		if im.Status.DataEngineStatus.V2.InterruptModeEnabled == "true" {
 			args = append(args, "--spdk-interrupt-mode")
+		}
+
+		cpuIsolationEnabled, err := imc.resolveCPUIsolationEnabled(im)
+		if err != nil {
+			return nil, err
+		}
+		if cpuIsolationEnabled {
+			// RPS steering shares the CPU-isolation toggle: the start-spdk-tgt script
+			// steers host IRQ, workqueue, and RX softirq (RPS) away from the SPDK
+			// reactor cores together.
+			args = append(args, "--enable-irq-affinity", "--enable-workqueue-affinity", "--enable-rps")
 		}
 
 		if !hugepageEnabled {
@@ -1976,6 +2281,15 @@ func (imc *InstanceManagerController) createInstanceManagerPodSpec(im *longhorn.
 		}
 
 		podSpec.Spec.Containers[0].Resources.Limits[corev1.ResourceName("hugepages-2Mi")] = resource.MustParse(fmt.Sprintf("%vMi", hugepage))
+		if dynamicCPUPinningEnabled {
+			cpuQty, ok := podSpec.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU]
+			if !ok {
+				cpuQty = resource.MustParse(fmt.Sprintf("%d", spdkCoreNumber))
+				podSpec.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = cpuQty
+			}
+			podSpec.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU] = cpuQty
+			podSpec.Spec.Containers[0].Resources.Limits[corev1.ResourceMemory] = resource.MustParse("128Mi")
+		}
 
 		podSpec.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{
 			PreStop: &corev1.LifecycleHandler{
@@ -2001,7 +2315,9 @@ func (imc *InstanceManagerController) createInstanceManagerPodSpec(im *longhorn.
 				Command: []string{
 					"/bin/sh",
 					"-c",
-					getLivenessProbeCommand(dataEngine),
+					// timeout is used for the nc command to check the port availability
+					// and it should be between TimeoutSeconds and PeriodSeconds to avoid false alarms and accumulate pending nc processes.
+					getLivenessProbeCommand(dataEngine, podProbeTimeout+1),
 				},
 			},
 		},
@@ -2015,7 +2331,7 @@ func (imc *InstanceManagerController) createInstanceManagerPodSpec(im *longhorn.
 	podEnv := []corev1.EnvVar{
 		{
 			Name:  "TLS_DIR",
-			Value: types.TLSDirectoryInContainer,
+			Value: imtypes.TLSDirectoryInContainer,
 		},
 		{
 			Name: types.EnvPodIP,
@@ -2060,7 +2376,7 @@ func (imc *InstanceManagerController) createInstanceManagerPodSpec(im *longhorn.
 			Name:      "unix-domain-socket",
 		},
 		{
-			MountPath: types.TLSDirectoryInContainer,
+			MountPath: imtypes.TLSDirectoryInContainer,
 			Name:      "longhorn-grpc-tls",
 		},
 		{
@@ -2294,6 +2610,12 @@ func (imc *InstanceManagerController) deleteOrphans(im *longhorn.InstanceManager
 		case longhorn.OrphanTypeReplicaInstance:
 			_, instanceExist = im.Status.InstanceReplicas[instanceName]
 			instanceCRScheduledBack, err = imc.isReplicaOnInstanceManager(instanceManager, instanceName)
+		case longhorn.OrphanTypeShardInstance:
+			_, instanceExist = im.Status.InstanceShards[instanceName]
+			instanceCRScheduledBack, err = imc.isShardOnInstanceManager(instanceManager, instanceName)
+		case longhorn.OrphanTypeShardGroupInstance:
+			_, instanceExist = im.Status.InstanceShardGroups[instanceName]
+			instanceCRScheduledBack, err = imc.isShardGroupCRPresent(instanceName)
 		}
 		if err != nil {
 			errs.Append("errors", errors.Wrapf(err, "failed to check if instance %v is scheduled on instance manager %v", instanceName, instanceManager))
@@ -2387,6 +2709,44 @@ func (imc *InstanceManagerController) isReplicaOnInstanceManager(instanceManager
 		return false, nil
 	}
 	return imc.isInstanceOnInstanceManager(instanceManager, &existReplica.Status.InstanceStatus), nil
+}
+
+// isShardOnInstanceManager reports whether the shard is scheduled in the given instance manager.
+// A Shard CR carries no instance-manager name, so the instance manager is resolved from the
+// shard's scheduled node (Spec.NodeID), which is immutable once set.
+func (imc *InstanceManagerController) isShardOnInstanceManager(instanceManager, instanceName string) (bool, error) {
+	shard, err := imc.ds.GetShardRO(instanceName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			// Shard CR not found - the instance is orphaned, not scheduled here.
+			return false, nil
+		}
+		return false, errors.Wrapf(err, "failed to check if shard instance %q is scheduled on instance manager %q", instanceName, instanceManager)
+	}
+	if shard.Spec.NodeID == "" {
+		// Not yet scheduled to a node; cannot be confirmed on this instance manager.
+		return false, nil
+	}
+	scheduledInstanceManager, err := imc.ds.GetInstanceManagerByInstanceRO(shard)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to resolve instance manager for shard %q", instanceName)
+	}
+	return scheduledInstanceManager.Name == instanceManager, nil
+}
+
+// isShardGroupCRPresent returns true when a ShardGroup CR exists with the given
+// name (which equals the volume name). Used by the orphan deletion path: a
+// ShardGroup-instance Orphan can be removed once the ShardGroup CR is back,
+// indicating the process has been re-adopted by the controller.
+func (imc *InstanceManagerController) isShardGroupCRPresent(shardGroupName string) (bool, error) {
+	_, err := imc.ds.GetShardGroupRO(shardGroupName)
+	if err == nil {
+		return true, nil
+	}
+	if datastore.ErrorIsNotFound(err) {
+		return false, nil
+	}
+	return false, errors.Wrapf(err, "failed to check if ShardGroup CR %q is present", shardGroupName)
 }
 
 func (imc *InstanceManagerController) isInstanceOnInstanceManager(instanceManager string, status *longhorn.InstanceStatus) bool {
@@ -2634,19 +2994,23 @@ func (m *InstanceManagerMonitor) syncInstances(im *longhorn.InstanceManager, ins
 func (m *InstanceManagerMonitor) updateInstanceMap(im *longhorn.InstanceManager, instanceMap instanceProcessMap) bool {
 	switch {
 	default:
-		engineProcesses, engineFrontendProcesses, replicaProcesses := m.categorizeProcesses(instanceMap)
+		engineProcesses, engineFrontendProcesses, replicaProcesses, shardProcesses, shardGroupProcesses := m.categorizeProcesses(instanceMap)
 
 		// reflect.DeepEqual treats the two maps `var m1 map[string]process` and `m2 := map[string]process` as different maps.
 		// Therefore, to prevent unnecessary updates, we must check both that the length of the maps is zero and that the maps are identical.
 		if ((len(im.Status.InstanceEngines) == 0 && len(engineProcesses) == 0) || reflect.DeepEqual(im.Status.InstanceEngines, engineProcesses)) &&
 			((len(im.Status.InstanceEngineFrontends) == 0 && len(engineFrontendProcesses) == 0) || reflect.DeepEqual(im.Status.InstanceEngineFrontends, engineFrontendProcesses)) &&
-			((len(im.Status.InstanceReplicas) == 0 && len(replicaProcesses) == 0) || reflect.DeepEqual(im.Status.InstanceReplicas, replicaProcesses)) {
+			((len(im.Status.InstanceReplicas) == 0 && len(replicaProcesses) == 0) || reflect.DeepEqual(im.Status.InstanceReplicas, replicaProcesses)) &&
+			((len(im.Status.InstanceShards) == 0 && len(shardProcesses) == 0) || reflect.DeepEqual(im.Status.InstanceShards, shardProcesses)) &&
+			((len(im.Status.InstanceShardGroups) == 0 && len(shardGroupProcesses) == 0) || reflect.DeepEqual(im.Status.InstanceShardGroups, shardGroupProcesses)) {
 			return false
 		}
 
 		im.Status.InstanceEngines = engineProcesses
 		im.Status.InstanceEngineFrontends = engineFrontendProcesses
 		im.Status.InstanceReplicas = replicaProcesses
+		im.Status.InstanceShards = shardProcesses
+		im.Status.InstanceShardGroups = shardGroupProcesses
 	}
 	return true
 }
@@ -2664,7 +3028,7 @@ func (m *InstanceManagerMonitor) StopMonitorWithLock() {
 }
 
 func (m *InstanceManagerMonitor) syncOrphans(im *longhorn.InstanceManager, instanceMap instanceProcessMap) {
-	engineProcesses, _, replicaProcesses := m.categorizeProcesses(instanceMap)
+	engineProcesses, _, replicaProcesses, shardProcesses, shardGroupProcesses := m.categorizeProcesses(instanceMap)
 	existOrphansList, err := m.ds.ListInstanceOrphansByInstanceManagerRO(im.Name)
 	if err != nil {
 		m.logger.WithError(err).Errorf("Failed to list orphans on node %s", im.Spec.NodeID)
@@ -2676,8 +3040,122 @@ func (m *InstanceManagerMonitor) syncOrphans(im *longhorn.InstanceManager, insta
 	}
 
 	// exam instances and create orphan CRs
-	m.createOrphanForInstances(existOrphans, im, engineProcesses, longhorn.OrphanTypeEngineInstance, m.isEngineOrphaned)
-	m.createOrphanForInstances(existOrphans, im, replicaProcesses, longhorn.OrphanTypeReplicaInstance, m.isReplicaOrphaned)
+	m.createOrphanForInstances(existOrphans, im, engineProcesses, longhorn.OrphanTypeEngineInstance, m.isEngineOrphaned, longhorn.DataEngineTypeV1)
+	m.createOrphanForInstances(existOrphans, im, replicaProcesses, longhorn.OrphanTypeReplicaInstance, m.isReplicaOrphaned, longhorn.DataEngineTypeV1)
+	m.createOrphanForInstances(existOrphans, im, shardProcesses, longhorn.OrphanTypeShardInstance, m.isShardOrphaned, longhorn.DataEngineTypeV2)
+	m.createOrphanForInstances(existOrphans, im, shardGroupProcesses, longhorn.OrphanTypeShardGroupInstance, m.isShardGroupInstanceOrphaned, longhorn.DataEngineTypeV2)
+}
+
+// syncInstanceManagerUpgrade ensures an InstanceManagerUpgradeControl CR exists
+// and tracks the current default instance manager image for v2 AllInOne IMs.
+func (imc *InstanceManagerController) syncInstanceManagerUpgrade(im *longhorn.InstanceManager) error {
+	if !types.IsDataEngineV2(im.Spec.DataEngine) || im.Spec.Type != longhorn.InstanceManagerTypeAllInOne {
+		return nil
+	}
+
+	if im.Status.CurrentState != longhorn.InstanceManagerStateRunning {
+		return nil
+	}
+
+	defaultIMImage, err := imc.ds.GetSettingValueExisted(types.SettingNameDefaultInstanceManagerImage)
+	if err != nil {
+		return err
+	}
+	if im.Spec.Image == defaultIMImage {
+		return nil
+	}
+
+	log := getLoggerForInstanceManager(imc.logger, im)
+
+	allowed, err := imc.ds.GetSettingAsBoolByDataEngine(types.SettingNameAllowInstanceManagerAutomaticUpgrade, im.Spec.DataEngine)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		log.Debugf("Skipping automatic V2 instance manager upgrade because %v is disabled", types.SettingNameAllowInstanceManagerAutomaticUpgrade)
+		return nil
+	}
+
+	imuc, existingErr := imc.ds.GetInstanceManagerUpgradeControl(types.InstanceManagerUpgradeControlName)
+	if existingErr != nil && !datastore.ErrorIsNotFound(existingErr) {
+		return existingErr
+	}
+
+	startTime, err := imc.ds.GetSettingValueExistedByDataEngine(types.SettingNameInstanceManagerUpgradeStartTime, im.Spec.DataEngine)
+	if err != nil {
+		return err
+	}
+
+	if datastore.ErrorIsNotFound(existingErr) {
+		newIMUC := &longhorn.InstanceManagerUpgradeControl{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: types.InstanceManagerUpgradeControlName,
+			},
+			Spec: longhorn.InstanceManagerUpgradeControlSpec{
+				TargetImage: defaultIMImage,
+				StartAt:     startTime,
+			},
+		}
+		log.Infof("Creating InstanceManagerUpgradeControl for target image %v with start time %v", defaultIMImage, startTime)
+		if _, err := imc.ds.CreateInstanceManagerUpgradeControl(newIMUC); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				return nil
+			}
+			return err
+		}
+		return nil
+	}
+
+	upgradeStarted, err := imc.hasStartedNodeUpgradeForTarget(imuc, defaultIMImage)
+	if err != nil {
+		return err
+	}
+
+	needsUpdate := false
+	if imuc.Spec.TargetImage != defaultIMImage {
+		log.Infof("Updating InstanceManagerUpgradeControl target image from %v to %v", imuc.Spec.TargetImage, defaultIMImage)
+		imuc.Spec.TargetImage = defaultIMImage
+		needsUpdate = true
+	}
+
+	if !upgradeStarted && imuc.Spec.StartAt != startTime {
+		log.Infof("Updating InstanceManagerUpgradeControl start time from %v to %v", imuc.Spec.StartAt, startTime)
+		imuc.Spec.StartAt = startTime
+		needsUpdate = true
+	}
+
+	if needsUpdate {
+		if _, err := imc.ds.UpdateInstanceManagerUpgradeControl(imuc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hasStartedNodeUpgradeForTarget reports whether the upgrade cycle for targetImage has already
+// begun, which freezes Spec.StartAt so a scheduling change cannot disturb the active cycle.
+// NodeUpgradeInfo does not record the target image, so a StartedAt entry is only conclusive
+// after its IMU confirms the entry belongs to this cycle rather than an earlier one.
+func (imc *InstanceManagerController) hasStartedNodeUpgradeForTarget(imuc *longhorn.InstanceManagerUpgradeControl, targetImage string) (bool, error) {
+	if imuc.Status.CurrentNode != "" {
+		return true, nil
+	}
+	for _, info := range imuc.Status.Nodes {
+		if info.StartedAt == "" || info.IMUName == "" {
+			continue
+		}
+		imu, err := imc.ds.GetInstanceManagerUpgrade(info.IMUName)
+		if err != nil {
+			if datastore.ErrorIsNotFound(err) {
+				continue
+			}
+			return false, err
+		}
+		if imu.Spec.TargetImage == targetImage {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // isEngineOrphaned returns true only when it is very certain that an engine is scheduled on another instance manager
@@ -2743,7 +3221,7 @@ func (m *InstanceManagerMonitor) isInstanceOrphanedInInstanceManager(status *lon
 	}
 }
 
-func (m *InstanceManagerMonitor) createOrphanForInstances(existOrphans map[string]bool, im *longhorn.InstanceManager, instanceMap instanceProcessMap, orphanType longhorn.OrphanType, orphanFilter func(instanceName, instanceManager string) (bool, error)) {
+func (m *InstanceManagerMonitor) createOrphanForInstances(existOrphans map[string]bool, im *longhorn.InstanceManager, instanceMap instanceProcessMap, orphanType longhorn.OrphanType, orphanFilter func(instanceName, instanceManager string) (bool, error), expectedDataEngine longhorn.DataEngineType) {
 	for instanceName, instance := range instanceMap {
 		if instance.Status.State == longhorn.InstanceStateStarting ||
 			instance.Status.State == longhorn.InstanceStateStopping ||
@@ -2752,8 +3230,8 @@ func (m *InstanceManagerMonitor) createOrphanForInstances(existOrphans map[strin
 			// Stopping, Stopped: Terminating. No orphan CR needed, and the orphaned instances will be cleanup by instance manager after stopped.
 			continue
 		}
-		if instance.Spec.DataEngine != longhorn.DataEngineTypeV1 {
-			m.logger.Debugf("Skipping orphan creation, instance %s is not data engine v1", instanceName)
+		if instance.Spec.DataEngine != expectedDataEngine {
+			m.logger.Debugf("Skipping orphan creation, instance %s is not data engine %s", instanceName, expectedDataEngine)
 			continue
 		}
 		if instance.Status.UUID == "" {
@@ -2807,10 +3285,12 @@ func (m *InstanceManagerMonitor) createOrphan(name string, im *longhorn.Instance
 	return m.ds.CreateOrphan(orphan)
 }
 
-func (m *InstanceManagerMonitor) categorizeProcesses(instanceMap instanceProcessMap) (instanceProcessMap, instanceProcessMap, instanceProcessMap) {
+func (m *InstanceManagerMonitor) categorizeProcesses(instanceMap instanceProcessMap) (instanceProcessMap, instanceProcessMap, instanceProcessMap, instanceProcessMap, instanceProcessMap) {
 	engineProcesses := make(instanceProcessMap)
 	engineFrontendProcesses := make(instanceProcessMap)
 	replicaProcesses := make(instanceProcessMap)
+	shardProcesses := make(instanceProcessMap)
+	shardGroupProcesses := make(instanceProcessMap)
 	for name, process := range instanceMap {
 		switch process.Status.Type {
 		case longhorn.InstanceTypeEngine:
@@ -2819,9 +3299,55 @@ func (m *InstanceManagerMonitor) categorizeProcesses(instanceMap instanceProcess
 			engineFrontendProcesses[name] = process
 		case longhorn.InstanceTypeReplica:
 			replicaProcesses[name] = process
+		case longhorn.InstanceType(engineapi.InstanceTypeShard):
+			shardProcesses[name] = process
+		case longhorn.InstanceType(engineapi.InstanceTypeShardGroup):
+			shardGroupProcesses[name] = process
 		}
 	}
-	return engineProcesses, engineFrontendProcesses, replicaProcesses
+	return engineProcesses, engineFrontendProcesses, replicaProcesses, shardProcesses, shardGroupProcesses
+}
+
+// isShardOrphaned reports whether a running shard process is stranded: its Shard CR is gone,
+// or the CR is now on a different instance manager than the process runs in. A Shard CR carries
+// no instance-manager name, so the instance manager is resolved from the shard's scheduled node
+// (Spec.NodeID). Spec.NodeID is immutable (relocation deletes and recreates the Shard CR), so
+// unlike the replica path it needs no transition guard.
+func (m *InstanceManagerMonitor) isShardOrphaned(instanceName, instanceManager string) (bool, error) {
+	shard, err := m.ds.GetShardRO(instanceName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			// Shard CR not found - instance is orphaned.
+			return true, nil
+		}
+		return false, err
+	}
+	if shard.Spec.NodeID == "" {
+		// Not yet scheduled to a node; treat as not orphaned to avoid deleting a
+		// process that is still being placed.
+		return false, nil
+	}
+	scheduledInstanceManager, err := m.ds.GetInstanceManagerByInstanceRO(shard)
+	if err != nil {
+		return false, err
+	}
+	return scheduledInstanceManager.Name != instanceManager, nil
+}
+
+// isShardGroupInstanceOrphaned returns true when a running ShardGroup process
+// has no matching ShardGroup CR. The ShardGroup process name equals the
+// volume name (and the ShardGroup CR name), so a missing CR with the same
+// name means the process is stranded - typically left behind by a manager
+// crash mid-deletion or a manual CR delete.
+func (m *InstanceManagerMonitor) isShardGroupInstanceOrphaned(instanceName, _ string) (bool, error) {
+	_, err := m.ds.GetShardGroupRO(instanceName)
+	if err == nil {
+		return false, nil
+	}
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	return false, err
 }
 
 func (imc *InstanceManagerController) isResponsibleFor(im *longhorn.InstanceManager) bool {
@@ -2879,4 +3405,16 @@ func isReplicaInTransitionState(replica *longhorn.Replica) bool {
 	}
 
 	return false
+}
+
+func getInstanceManagerPodImage(pod *corev1.Pod, containerName string) string {
+	if pod == nil {
+		return ""
+	}
+	for _, container := range pod.Spec.Containers {
+		if container.Name == containerName {
+			return container.Image
+		}
+	}
+	return ""
 }

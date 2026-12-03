@@ -123,6 +123,17 @@ func NewEngineImageController(
 	}
 	ic.cacheSyncs = append(ic.cacheSyncs, ds.VolumeInformer.HasSynced)
 
+	if _, err = ds.SettingInformer.AddEventHandlerWithResyncPeriod(cache.FilteringResourceEventHandler{
+		FilterFunc: isSettingRelatedToEngineImage,
+		Handler: cache.ResourceEventHandlerFuncs{
+			AddFunc:    ic.enqueueSettingChange,
+			UpdateFunc: func(old, cur interface{}) { ic.enqueueSettingChange(cur) },
+		},
+	}, 0); err != nil {
+		return nil, err
+	}
+	ic.cacheSyncs = append(ic.cacheSyncs, ds.SettingInformer.HasSynced)
+
 	if _, err = ds.DaemonSetInformer.AddEventHandlerWithResyncPeriod(cache.ResourceEventHandlerFuncs{
 		AddFunc:    ic.enqueueControlleeChange,
 		UpdateFunc: func(old, cur interface{}) { ic.enqueueControlleeChange(cur) },
@@ -319,18 +330,21 @@ func (ic *EngineImageController) syncEngineImage(key string) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := ic.ensureWindowsEngineImageDaemonSet(engineImage, ds.Spec.Template.Spec.Tolerations, ds.Spec.Template.Spec.PriorityClassName,
-		registrySecretFromPodSpec(ds.Spec.Template.Spec), ds.Spec.Template.Spec.Containers[0].ImagePullPolicy, nodeSelectorFromPodSpec(ds.Spec.Template.Spec)); err != nil {
-		return err
-	}
-
 	// TODO: Will remove this reference kind correcting after all Longhorn components having used the new kinds
 	if len(ds.OwnerReferences) < 1 || ds.OwnerReferences[0].Kind != types.LonghornKindEngineImage {
 		ds.OwnerReferences = datastore.GetOwnerReferencesForEngineImage(engineImage)
-		_, err = ic.kubeClient.AppsV1().DaemonSets(ic.namespace).Update(context.TODO(), ds, metav1.UpdateOptions{})
+		ds, err = ic.kubeClient.AppsV1().DaemonSets(ic.namespace).Update(context.TODO(), ds, metav1.UpdateOptions{})
 		if err != nil {
 			return err
 		}
+	}
+
+	if err := ic.syncEngineImageDaemonSetNodeSelector(ds); err != nil {
+		return errors.Wrapf(err, "failed to sync node selector for engine image daemonset %v", ds.Name)
+	}
+	if err := ic.ensureWindowsEngineImageDaemonSet(engineImage, ds.Spec.Template.Spec.Tolerations, ds.Spec.Template.Spec.PriorityClassName,
+		registrySecretFromPodSpec(ds.Spec.Template.Spec), ds.Spec.Template.Spec.Containers[0].ImagePullPolicy, nodeSelectorFromPodSpec(ds.Spec.Template.Spec)); err != nil {
+		return err
 	}
 
 	if err := ic.updateEngineImageRefCount(engineImage); err != nil {
@@ -362,35 +376,60 @@ func (ic *EngineImageController) syncEngineImage(key string) (err error) {
 		return nil
 	}
 
-	deployedNodeCount := 0
-	for _, isDeployed := range engineImage.Status.NodeDeploymentMap {
-		if isDeployed {
-			deployedNodeCount++
-		}
-	}
-
 	readyNodes, err := ic.ds.ListReadyNodesRO()
 	if err != nil {
 		return err
 	}
 
-	requiredDeploymentCount := 0
+	nodeSelector := ds.Spec.Template.Spec.NodeSelector
+	selectorWithoutOS := labels.SelectorFromSet(nodeSelectorFromPodSpec(ds.Spec.Template.Spec))
+
+	targetCount, deployedCount := 0, 0
+	selector := labels.SelectorFromSet(nodeSelector)
 	for nodeName := range readyNodes {
 		kubeNode, err := ic.ds.GetKubernetesNodeRO(nodeName)
 		if err != nil {
-			return err
+			if !datastore.ErrorIsNotFound(err) {
+				return errors.Wrapf(err, "failed to get Kubernetes node %v while checking system managed components node selector", nodeName)
+			}
+			if len(nodeSelector) > 0 {
+				// A deleted Kubernetes node cannot host an engine image pod. A later reconcile re-evaluates the ready-node set.
+				log.WithError(err).Debugf("Skipping missing Kubernetes node %v while checking system managed components node selector", nodeName)
+				continue
+			}
 		}
-		// A legacy Linux-only image must remain usable in a mixed cluster. A
-		// Windows node becomes part of the image-wide readiness count only after
-		// its platform image has actually deployed; per-node readiness remains
-		// fail-closed through NodeDeploymentMap and NodeCapabilities.
-		if kubeNode.Labels[corev1.LabelOSStable] != "windows" || engineImage.Status.NodeDeploymentMap[nodeName] {
-			requiredDeploymentCount++
+		if kubeNode != nil {
+			if kubeNode.Labels[corev1.LabelOSStable] == "windows" {
+				if !selectorWithoutOS.Matches(labels.Set(kubeNode.Labels)) {
+					continue
+				}
+				// A legacy Linux-only image must remain usable in a mixed cluster. A
+				// Windows node becomes part of the image-wide readiness count only after
+				// its platform image has actually deployed; per-node readiness remains
+				// fail-closed through NodeDeploymentMap and NodeCapabilities.
+				if !engineImage.Status.NodeDeploymentMap[nodeName] {
+					continue
+				}
+			} else if len(nodeSelector) > 0 && !selector.Matches(labels.Set(kubeNode.Labels)) {
+				continue
+			}
+		}
+		targetCount++
+		if engineImage.Status.NodeDeploymentMap[nodeName] {
+			deployedCount++
 		}
 	}
-	if deployedNodeCount < requiredDeploymentCount {
+
+	if len(nodeSelector) > 0 && targetCount == 0 {
+		// The node selector matches no ready node, so the engine image is not deployed anywhere and cannot serve any volume.
+		message := fmt.Sprintf("Engine image %v (%v) is not deployed on any ready node because no ready node matches the system managed components node selector", engineImage.Name, engineImage.Spec.Image)
+		log.Warn(message)
 		engineImage.Status.Conditions = types.SetCondition(engineImage.Status.Conditions, longhorn.EngineImageConditionTypeReady, longhorn.ConditionStatusFalse,
-			longhorn.EngineImageConditionTypeReadyReasonDaemonSet, fmt.Sprintf("Engine image is not fully deployed on all nodes: %v of %v", deployedNodeCount, len(engineImage.Status.NodeDeploymentMap)))
+			longhorn.EngineImageConditionTypeReadyReasonDaemonSet, message)
+		engineImage.Status.State = longhorn.EngineImageStateDeploying
+	} else if deployedCount < targetCount {
+		engineImage.Status.Conditions = types.SetCondition(engineImage.Status.Conditions, longhorn.EngineImageConditionTypeReady, longhorn.ConditionStatusFalse,
+			longhorn.EngineImageConditionTypeReadyReasonDaemonSet, fmt.Sprintf("Engine image is not fully deployed on targeted ready nodes: %v of %v", deployedCount, targetCount))
 		engineImage.Status.State = longhorn.EngineImageStateDeploying
 	} else {
 		engineImage.Status.Conditions = types.SetConditionAndRecord(engineImage.Status.Conditions,
@@ -835,6 +874,54 @@ func (ic *EngineImageController) enqueueEngineImage(obj interface{}) {
 	ic.queue.Add(key)
 }
 
+func isSettingRelatedToEngineImage(obj interface{}) bool {
+	setting, ok := obj.(*longhorn.Setting)
+	if !ok {
+		deletedState, ok := obj.(cache.DeletedFinalStateUnknown)
+		if !ok {
+			return false
+		}
+
+		setting, ok = deletedState.Obj.(*longhorn.Setting)
+		if !ok {
+			return false
+		}
+	}
+
+	return types.SettingName(setting.Name) == types.SettingNameSystemManagedComponentsNodeSelector
+}
+
+func (ic *EngineImageController) enqueueSettingChange(obj interface{}) {
+	setting, ok := obj.(*longhorn.Setting)
+	if !ok {
+		deletedState, ok := obj.(cache.DeletedFinalStateUnknown)
+		if !ok {
+			utilruntime.HandleError(fmt.Errorf("received unexpected obj: %#v", obj))
+			return
+		}
+
+		setting, ok = deletedState.Obj.(*longhorn.Setting)
+		if !ok {
+			utilruntime.HandleError(fmt.Errorf("DeletedFinalStateUnknown contained invalid object: %#v", deletedState.Obj))
+			return
+		}
+	}
+
+	if types.SettingName(setting.Name) != types.SettingNameSystemManagedComponentsNodeSelector {
+		return
+	}
+
+	engineImages, err := ic.ds.ListEngineImages()
+	if err != nil {
+		utilruntime.HandleError(fmt.Errorf("failed to list engine images when enqueuing setting %v: %v",
+			types.SettingNameSystemManagedComponentsNodeSelector, err))
+		return
+	}
+	for _, ei := range engineImages {
+		ic.enqueueEngineImage(ei)
+	}
+}
+
 func (ic *EngineImageController) enqueueVolumes(volumes ...interface{}) {
 	images := map[string]struct{}{}
 	for _, obj := range volumes {
@@ -909,6 +996,53 @@ func (ic *EngineImageController) ResolveRefAndEnqueue(namespace string, ref *met
 		return
 	}
 	ic.enqueueEngineImage(engineImage)
+}
+
+// syncEngineImageDaemonSetNodeSelector updates the DaemonSet's pod template node selector
+// when it diverges from the system-managed-components-node-selector setting.
+func (ic *EngineImageController) syncEngineImageDaemonSetNodeSelector(ds *appsv1.DaemonSet) error {
+	nodeSelector, err := ic.ds.GetSettingSystemManagedComponentsNodeSelector()
+	if err != nil {
+		return err
+	}
+
+	currentNodeSelector := ds.Spec.Template.Spec.NodeSelector
+	desiredSelector := nodeSelector
+	if currentOS := currentNodeSelector[corev1.LabelOSStable]; currentOS != "" {
+		desiredSelector = cloneStringMap(nodeSelector)
+		desiredSelector[corev1.LabelOSStable] = currentOS
+	}
+	if (len(currentNodeSelector) == 0 && len(desiredSelector) == 0) ||
+		reflect.DeepEqual(currentNodeSelector, desiredSelector) {
+		return nil
+	}
+	// The system-managed-components-node-selector setting is a Danger Zone
+	// setting. Updating the Engine Image DaemonSet pod template restarts Engine
+	// Image pods; if volumes are attached, the restart can make engine images
+	// unavailable and trigger image deletion. Apply the DaemonSet selector
+	// change only after all volumes are detached.
+	detached, err := ic.ds.AreAllVolumesDetachedState()
+	if err != nil {
+		return errors.Wrapf(err, "failed to check volume detachment for %v setting update", types.SettingNameSystemManagedComponentsNodeSelector)
+	}
+	if !detached {
+		ic.logger.Debugf("Skipping node selector update for engine image daemonset %v because some volumes are still attached", ds.Name)
+		return nil
+	}
+
+	// Node selector differs: patch the DaemonSet template so Kubernetes
+	// performs a rolling update that honours the new selector.
+	// ds is already a deep copy returned by GetEngineImageDaemonSet, so
+	// mutating it directly is safe.
+	if len(desiredSelector) == 0 {
+		ds.Spec.Template.Spec.NodeSelector = nil
+	} else {
+		ds.Spec.Template.Spec.NodeSelector = desiredSelector
+	}
+	ic.logger.Infof("Updating node selector for engine image daemonset %v from %v to %v",
+		ds.Name, currentNodeSelector, desiredSelector)
+	_, err = ic.kubeClient.AppsV1().DaemonSets(ic.namespace).Update(context.TODO(), ds, metav1.UpdateOptions{})
+	return err
 }
 
 func (ic *EngineImageController) createEngineImageDaemonSetSpec(ei *longhorn.EngineImage, tolerations []corev1.Toleration,
@@ -1039,6 +1173,9 @@ func (ic *EngineImageController) createEngineImageDaemonSetSpec(ei *longhorn.Eng
 // on both Linux and Windows managers, so a compile-time platform helper must
 // not be used while constructing a DaemonSet for another OS.
 func (ic *EngineImageController) ensureLinuxEngineImageDaemonSetHostPath(ds *appsv1.DaemonSet, image string) (*appsv1.DaemonSet, error) {
+	if len(ds.Spec.Template.Spec.Volumes) == 0 {
+		return ds, nil
+	}
 	desired := linuxEngineBinaryDirectory(image)
 	for i := range ds.Spec.Template.Spec.Volumes {
 		volume := &ds.Spec.Template.Spec.Volumes[i]
@@ -1065,15 +1202,34 @@ func (ic *EngineImageController) ensureWindowsEngineImageDaemonSet(ei *longhorn.
 	desired := ic.createWindowsEngineImageDaemonSetSpec(ei, name, tolerations, priorityClass, registrySecret, imagePullPolicy, nodeSelector)
 	existing, err := ic.kubeClient.AppsV1().DaemonSets(ic.namespace).Get(context.TODO(), name, metav1.GetOptions{})
 	if err == nil {
-		if len(existing.Spec.Template.Spec.Containers) == 1 && windowsEngineImageStagingCurrent(
-			existing.Spec.Template.Spec.Containers[0], desired.Spec.Template.Spec.Containers[0]) {
+		stagingCurrent := len(existing.Spec.Template.Spec.Containers) == 1 && windowsEngineImageStagingCurrent(
+			existing.Spec.Template.Spec.Containers[0], desired.Spec.Template.Spec.Containers[0])
+		selectorCurrent := reflect.DeepEqual(existing.Spec.Template.Spec.NodeSelector, desired.Spec.Template.Spec.NodeSelector)
+		if stagingCurrent && selectorCurrent {
 			return nil
 		}
-		// Reconcile the staging container when manager upgrades change Windows
-		// process semantics. In particular, an old liveness probe must not keep
-		// restarting a pod that owns an in-use executable.
-		existing.Spec.Template.Spec.Containers = desired.Spec.Template.Spec.Containers
-		existing.Spec.Template.Spec.InitContainers = desired.Spec.Template.Spec.InitContainers
+		needsUpdate := false
+		if !stagingCurrent {
+			// Reconcile the staging container when manager upgrades change Windows
+			// process semantics. In particular, an old liveness probe must not keep
+			// restarting a pod that owns an in-use executable.
+			existing.Spec.Template.Spec.Containers = desired.Spec.Template.Spec.Containers
+			existing.Spec.Template.Spec.InitContainers = desired.Spec.Template.Spec.InitContainers
+			needsUpdate = true
+		}
+		if !selectorCurrent && ic.ds != nil {
+			detached, err := ic.ds.AreAllVolumesDetachedState()
+			if err != nil {
+				return errors.Wrapf(err, "check volume detachment for Windows engine image daemonset %s", name)
+			}
+			if detached {
+				existing.Spec.Template.Spec.NodeSelector = desired.Spec.Template.Spec.NodeSelector
+				needsUpdate = true
+			}
+		}
+		if !needsUpdate {
+			return nil
+		}
 		_, err = ic.kubeClient.AppsV1().DaemonSets(ic.namespace).Update(context.TODO(), existing, metav1.UpdateOptions{})
 		return errors.Wrapf(err, "update Windows engine image daemonset %s", name)
 	}

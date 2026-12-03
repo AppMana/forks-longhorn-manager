@@ -7,8 +7,10 @@ import (
 	"strings"
 
 	"github.com/sirupsen/logrus"
+
 	. "gopkg.in/check.v1"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
@@ -75,11 +77,13 @@ type NodeControllerSuite struct {
 
 	informerFactories *util.InformerFactories
 
-	lhNodeIndexer            cache.Indexer
-	lhReplicaIndexer         cache.Indexer
-	lhSettingsIndexer        cache.Indexer
-	lhInstanceManagerIndexer cache.Indexer
-	lhOrphanIndexer          cache.Indexer
+	lhNodeIndexer                          cache.Indexer
+	lhReplicaIndexer                       cache.Indexer
+	lhSettingsIndexer                      cache.Indexer
+	lhInstanceManagerIndexer               cache.Indexer
+	lhInstanceManagerUpgradeIndexer        cache.Indexer
+	lhInstanceManagerUpgradeControlIndexer cache.Indexer
+	lhOrphanIndexer                        cache.Indexer
 
 	podIndexer  cache.Indexer
 	nodeIndexer cache.Indexer
@@ -92,13 +96,15 @@ type NodeControllerSuite struct {
 // This data type contains resource that exist in the cluster environment, like
 // nodes and pods
 type NodeControllerFixture struct {
-	lhNodes            map[string]*longhorn.Node
-	lhReplicas         []*longhorn.Replica
-	lhSettings         map[string]*longhorn.Setting
-	lhInstanceManagers map[string]*longhorn.InstanceManager
-	lhOrphans          map[string]*longhorn.Orphan
-	pods               map[string]*corev1.Pod
-	nodes              map[string]*corev1.Node
+	lhNodes                          map[string]*longhorn.Node
+	lhReplicas                       []*longhorn.Replica
+	lhSettings                       map[string]*longhorn.Setting
+	lhInstanceManagers               map[string]*longhorn.InstanceManager
+	lhInstanceManagerUpgrades        map[string]*longhorn.InstanceManagerUpgrade
+	lhInstanceManagerUpgradeControls map[string]*longhorn.InstanceManagerUpgradeControl
+	lhOrphans                        map[string]*longhorn.Orphan
+	pods                             map[string]*corev1.Pod
+	nodes                            map[string]*corev1.Node
 }
 
 // This data type contains expected results in the form of resources. Each test
@@ -128,6 +134,8 @@ func (s *NodeControllerSuite) SetUpTest(c *C) {
 	s.lhReplicaIndexer = s.informerFactories.LhInformerFactory.Longhorn().V1beta2().Replicas().Informer().GetIndexer()
 	s.lhSettingsIndexer = s.informerFactories.LhInformerFactory.Longhorn().V1beta2().Settings().Informer().GetIndexer()
 	s.lhInstanceManagerIndexer = s.informerFactories.LhInformerFactory.Longhorn().V1beta2().InstanceManagers().Informer().GetIndexer()
+	s.lhInstanceManagerUpgradeIndexer = s.informerFactories.LhInformerFactory.Longhorn().V1beta2().InstanceManagerUpgrades().Informer().GetIndexer()
+	s.lhInstanceManagerUpgradeControlIndexer = s.informerFactories.LhInformerFactory.Longhorn().V1beta2().InstanceManagerUpgradeControls().Informer().GetIndexer()
 	s.lhOrphanIndexer = s.informerFactories.LhInformerFactory.Longhorn().V1beta2().Orphans().Informer().GetIndexer()
 
 	s.podIndexer = s.informerFactories.KubeInformerFactory.Core().V1().Pods().Informer().GetIndexer()
@@ -210,6 +218,8 @@ func (s *NodeControllerSuite) TestManagerPodUp(c *C) {
 			err = s.controller.diskMonitor.RunOnce()
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
 		}
 
@@ -297,6 +307,8 @@ func (s *NodeControllerSuite) TestManagerPodDown(c *C) {
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
 		}
 
 		err = s.controller.syncNode(getKey(node, c))
@@ -383,6 +395,8 @@ func (s *NodeControllerSuite) TestKubeNodeDown(c *C) {
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
 		}
 
 		err = s.controller.syncNode(getKey(node, c))
@@ -468,6 +482,8 @@ func (s *NodeControllerSuite) TestKubeNodePressure(c *C) {
 			err = s.controller.diskMonitor.RunOnce()
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
 		}
 
@@ -623,6 +639,8 @@ func (s *NodeControllerSuite) TestUpdateDiskStatus(c *C) {
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
 		}
 
 		err = s.controller.syncNode(getKey(node, c))
@@ -769,6 +787,8 @@ func (s *NodeControllerSuite) TestCleanDiskStatus(c *C) {
 			err = s.controller.diskMonitor.RunOnce()
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
 		}
 
@@ -927,6 +947,8 @@ func (s *NodeControllerSuite) TestDisableDiskOnFilesystemChange(c *C) {
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
 		}
 
 		err = s.controller.syncNode(getKey(node, c))
@@ -1049,6 +1071,8 @@ func (s *NodeControllerSuite) TestCreateDefaultInstanceManager(c *C) {
 			err = s.controller.diskMonitor.RunOnce()
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
 		}
 
@@ -1198,6 +1222,8 @@ func (s *NodeControllerSuite) TestCleanupRedundantInstanceManagers(c *C) {
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
 		}
 
 		err = s.controller.syncNode(getKey(node, c))
@@ -1292,6 +1318,8 @@ func (s *NodeControllerSuite) TestCleanupAllInstanceManagers(c *C) {
 			err = s.controller.diskMonitor.RunOnce()
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
 		}
 
@@ -1397,6 +1425,8 @@ func (s *NodeControllerSuite) TestEventOnNotReady(c *C) {
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
 		}
 
 		err = s.controller.syncNode(getKey(node, c))
@@ -1495,6 +1525,8 @@ func (s *NodeControllerSuite) TestEventOnDiskPressure(c *C) {
 			err = s.controller.diskMonitor.RunOnce()
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
 		}
 
@@ -1595,6 +1627,8 @@ func (s *NodeControllerSuite) TestEventOnMemoryPressure(c *C) {
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
 		}
 
 		err = s.controller.syncNode(getKey(node, c))
@@ -1693,6 +1727,8 @@ func (s *NodeControllerSuite) TestEventOnPidPressure(c *C) {
 			err = s.controller.diskMonitor.RunOnce()
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
 		}
 
@@ -1793,6 +1829,8 @@ func (s *NodeControllerSuite) TestEventOnNetworkPressure(c *C) {
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
 		}
 
 		err = s.controller.syncNode(getKey(node, c))
@@ -1887,6 +1925,8 @@ func (s *NodeControllerSuite) TestNoEventOnUnknownTrueNodeCondition(c *C) {
 			err = s.controller.diskMonitor.RunOnce()
 			c.Assert(err, IsNil)
 			err = s.controller.environmentCheckMonitor.RunOnce()
+			c.Assert(err, IsNil)
+			err = s.controller.cpuPolicyCheckMonitor.RunOnce()
 			c.Assert(err, IsNil)
 		}
 
@@ -1991,6 +2031,86 @@ func (s *NodeControllerSuite) TestSyncInstanceManagers(c *C) {
 		c.Assert(err, IsNil)
 		c.Assert(len(instanceManagers.Items), Equals, len(testCase.existingInstanceManagers))
 	}
+}
+
+func (s *NodeControllerSuite) TestNodeControllerIsResponsibleForSystemManagedComponentsNodeSelectorSetting(c *C) {
+	setting := newSetting(string(types.SettingNameSystemManagedComponentsNodeSelector), "lh-12834-node-selector:selected")
+	c.Assert(s.controller.isResponsibleForSetting(setting), Equals, true)
+}
+
+func (s *NodeControllerSuite) syncInstanceManagersNodeSelectorCase(c *C, selectorValue string, kubeNodeLabels map[string]string, existingIMs map[string]*longhorn.InstanceManager) map[string]bool {
+	datastore.SkipListerCheck = true
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusTrue, "")
+	kubeNode := newKubernetesNode(TestNode1, corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+	kubeNode.Labels = kubeNodeLabels
+	fixture := &NodeControllerFixture{
+		lhNodes: map[string]*longhorn.Node{TestNode1: node},
+		lhSettings: map[string]*longhorn.Setting{
+			string(types.SettingNameDefaultInstanceManagerImage):         newDefaultInstanceManagerImageSetting(),
+			string(types.SettingNameSystemManagedComponentsNodeSelector): newSetting(string(types.SettingNameSystemManagedComponentsNodeSelector), selectorValue),
+		},
+		lhInstanceManagers: existingIMs,
+		nodes:              map[string]*corev1.Node{TestNode1: kubeNode},
+	}
+	s.initTest(c, fixture)
+	c.Assert(s.controller.syncInstanceManagers(node), IsNil)
+	ims, err := s.lhClient.LonghornV1beta2().InstanceManagers(TestNamespace).List(context.Background(), metav1.ListOptions{})
+	c.Assert(err, IsNil)
+	names := map[string]bool{}
+	for _, im := range ims.Items {
+		names[im.Name] = true
+	}
+	return names
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersCreatesDefaultWhenSystemManagedSelectorMatches(c *C) {
+	defaultInstanceManagerName, err := types.GetInstanceManagerName(longhorn.InstanceManagerTypeAllInOne, TestNode1, TestInstanceManagerImage, string(longhorn.DataEngineTypeV1))
+	c.Assert(err, IsNil)
+
+	names := s.syncInstanceManagersNodeSelectorCase(c, "lh-12834-node-selector:selected", map[string]string{"lh-12834-node-selector": "selected"}, map[string]*longhorn.InstanceManager{})
+
+	c.Assert(names, DeepEquals, map[string]bool{defaultInstanceManagerName: true})
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersSkipsCreateWhenSystemManagedSelectorDoesNotMatch(c *C) {
+	names := s.syncInstanceManagersNodeSelectorCase(c, "lh-12834-node-selector:selected", map[string]string{"lh-12834-node-selector": "excluded"}, map[string]*longhorn.InstanceManager{})
+
+	c.Assert(names, HasLen, 0)
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersDeletesIdleWhenSystemManagedSelectorDoesNotMatch(c *C) {
+	defaultInstanceManagerName, err := types.GetInstanceManagerName(longhorn.InstanceManagerTypeAllInOne, TestNode1, TestInstanceManagerImage, string(longhorn.DataEngineTypeV1))
+	c.Assert(err, IsNil)
+	existingIM := DefaultInstanceManagerTestNode1.DeepCopy()
+	existingIM.Name = defaultInstanceManagerName
+	existingIM.Status.CurrentState = longhorn.InstanceManagerStateRunning
+	existingIM.Status.InstanceEngines = map[string]longhorn.InstanceProcess{}
+	existingIM.Status.InstanceEngineFrontends = map[string]longhorn.InstanceProcess{}
+	existingIM.Status.InstanceReplicas = map[string]longhorn.InstanceProcess{}
+
+	names := s.syncInstanceManagersNodeSelectorCase(c, "lh-12834-node-selector:selected", map[string]string{"lh-12834-node-selector": "excluded"}, map[string]*longhorn.InstanceManager{defaultInstanceManagerName: existingIM})
+
+	c.Assert(names, HasLen, 0)
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersKeepsRunningInstanceWhenSystemManagedSelectorDoesNotMatch(c *C) {
+	defaultInstanceManagerName, err := types.GetInstanceManagerName(longhorn.InstanceManagerTypeAllInOne, TestNode1, TestInstanceManagerImage, string(longhorn.DataEngineTypeV1))
+	c.Assert(err, IsNil)
+	existingIM := DefaultInstanceManagerTestNode1.DeepCopy()
+	existingIM.Name = defaultInstanceManagerName
+	existingIM.Status.CurrentState = longhorn.InstanceManagerStateRunning
+	existingIM.Status.InstanceReplicas = map[string]longhorn.InstanceProcess{
+		ExistingInstance: {
+			Spec: longhorn.InstanceProcessSpec{Name: ExistingInstance},
+			Status: longhorn.InstanceProcessStatus{
+				State: longhorn.InstanceStateRunning,
+			},
+		},
+	}
+
+	names := s.syncInstanceManagersNodeSelectorCase(c, "lh-12834-node-selector:selected", map[string]string{"lh-12834-node-selector": "excluded"}, map[string]*longhorn.InstanceManager{defaultInstanceManagerName: existingIM})
+
+	c.Assert(names, DeepEquals, map[string]bool{defaultInstanceManagerName: true})
 }
 
 func (s *NodeControllerSuite) TestKubeNodeNFSCapabilityCondition(c *C) {
@@ -2196,6 +2316,8 @@ CONFIG_NFS_V4_2=y`
 					err = s.controller.diskMonitor.RunOnce()
 					c.Assert(err, IsNil)
 					err = s.controller.environmentCheckMonitor.RunOnce()
+					c.Assert(err, IsNil)
+					err = s.controller.cpuPolicyCheckMonitor.RunOnce()
 					c.Assert(err, IsNil)
 				}
 
@@ -2441,6 +2563,22 @@ func (s *NodeControllerSuite) initTest(c *C, fixture *NodeControllerFixture) {
 		c.Assert(err, IsNil)
 	}
 
+	for _, instanceManagerUpgrade := range fixture.lhInstanceManagerUpgrades {
+		imu, err := s.lhClient.LonghornV1beta2().InstanceManagerUpgrades(TestNamespace).Create(context.TODO(), instanceManagerUpgrade, metav1.CreateOptions{})
+		c.Assert(err, IsNil)
+		c.Assert(imu, NotNil)
+		err = s.lhInstanceManagerUpgradeIndexer.Add(imu)
+		c.Assert(err, IsNil)
+	}
+
+	for _, instanceManagerUpgradeControl := range fixture.lhInstanceManagerUpgradeControls {
+		imuc, err := s.lhClient.LonghornV1beta2().InstanceManagerUpgradeControls(TestNamespace).Create(context.TODO(), instanceManagerUpgradeControl, metav1.CreateOptions{})
+		c.Assert(err, IsNil)
+		c.Assert(imuc, NotNil)
+		err = s.lhInstanceManagerUpgradeControlIndexer.Add(imuc)
+		c.Assert(err, IsNil)
+	}
+
 	for _, orphan := range fixture.lhOrphans {
 		o, err := s.lhClient.LonghornV1beta2().Orphans(TestNamespace).Create(context.TODO(), orphan, metav1.CreateOptions{})
 		c.Assert(err, IsNil)
@@ -2468,7 +2606,7 @@ func (s *NodeControllerSuite) initTest(c *C, fixture *NodeControllerFixture) {
 
 func newTestNodeController(lhClient *lhfake.Clientset, kubeClient *fake.Clientset, extensionsClient *apiextensionsfake.Clientset,
 	informerFactories *util.InformerFactories, eventRecorder *record.FakeRecorder, controllerID string) (*NodeController, error) {
-	ds := datastore.NewDataStore(TestNamespace, lhClient, kubeClient, extensionsClient, informerFactories)
+	ds := datastore.NewDataStoreForGlobal(TestNamespace, lhClient, kubeClient, extensionsClient, informerFactories)
 
 	logger := logrus.StandardLogger()
 	nc, err := NewNodeController(logger, ds, scheme.Scheme, kubeClient, TestNamespace, controllerID, TestInstanceManagerImage)
@@ -2493,6 +2631,12 @@ func newTestNodeController(lhClient *lhfake.Clientset, kubeClient *fake.Clientse
 	}
 	nc.environmentCheckMonitor = environmentCheckMonitor
 
+	cpuPolicyCheckMonitor, err := monitor.NewFakeCPUPolicyCheckMonitor(nc.logger, nc.ds, controllerID, enqueueNodeForMonitor)
+	if err != nil {
+		return nil, err
+	}
+	nc.cpuPolicyCheckMonitor = cpuPolicyCheckMonitor
+
 	for index := range nc.cacheSyncs {
 		nc.cacheSyncs[index] = alwaysReady
 	}
@@ -2501,4 +2645,775 @@ func newTestNodeController(lhClient *lhfake.Clientset, kubeClient *fake.Clientse
 
 func fakeTopologyLabelsChecker(kubeClient clientset.Interface, vers string) (bool, error) {
 	return false, nil
+}
+
+// ---------------------------------------------------------------------------
+// Linked-clone eviction tests
+// ---------------------------------------------------------------------------
+
+// newSrcReplica returns a non-clone replica on the given node/disk.
+func newSrcReplica(name, volumeName, nodeID, diskID string) *longhorn.Replica {
+	return &longhorn.Replica{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: TestNamespace,
+			Labels: map[string]string{
+				types.LonghornNodeKey:     nodeID,
+				types.LonghornDiskUUIDKey: diskID,
+			},
+		},
+		Spec: longhorn.ReplicaSpec{
+			InstanceSpec: longhorn.InstanceSpec{
+				NodeID:     nodeID,
+				VolumeName: volumeName,
+			},
+			DiskID: diskID,
+		},
+	}
+}
+
+// newCloneReplica returns a linked-clone replica whose source replica is srcName.
+func newCloneReplica(name, volumeName, nodeID, diskID, srcName string) *longhorn.Replica {
+	return &longhorn.Replica{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: TestNamespace,
+			Labels: map[string]string{
+				types.LonghornNodeKey:     nodeID,
+				types.LonghornDiskUUIDKey: diskID,
+				types.GetLonghornLabelKey(types.LonghornLabelLinkedCloneSrcReplica): srcName,
+			},
+		},
+		Spec: longhorn.ReplicaSpec{
+			InstanceSpec: longhorn.InstanceSpec{
+				NodeID:     nodeID,
+				VolumeName: volumeName,
+			},
+			DiskID:                    diskID,
+			LinkedCloneSrcReplicaName: srcName,
+		},
+	}
+}
+
+func (s *NodeControllerSuite) TestLinkedCloneEviction(c *C) {
+	// ----------------------------------------------------------------
+	// Test 1 — Manual disk eviction: both evicted
+	//
+	// Disk EvictionRequested=true triggers shouldEvictReplica for every
+	// replica on that disk regardless of drain policy or node cordoning.
+	// ----------------------------------------------------------------
+	{
+		s.SetUpTest(c)
+
+		lhNode := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusTrue, "")
+		disk := lhNode.Spec.Disks[TestDiskID1]
+		disk.EvictionRequested = true
+		lhNode.Spec.Disks[TestDiskID1] = disk
+		lhNode.Status.DiskStatus[TestDiskID1].ScheduledReplica = map[string]int64{
+			"src-replica": 0, "clone-replica": 0,
+		}
+
+		kubeNode := newKubernetesNode(TestNode1,
+			corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse,
+			corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+
+		s.initTest(c, &NodeControllerFixture{
+			lhNodes: map[string]*longhorn.Node{TestNode1: lhNode},
+			lhReplicas: []*longhorn.Replica{
+				newSrcReplica("src-replica", "src-volume", TestNode1, TestDiskID1),
+				newCloneReplica("clone-replica", "clone-volume", TestNode1, TestDiskID1, "src-replica"),
+			},
+			lhSettings: map[string]*longhorn.Setting{
+				string(types.SettingNameNodeDrainPolicy): newSetting(
+					string(types.SettingNameNodeDrainPolicy),
+					string(types.NodeDrainPolicyBlockIfContainsLastReplica)),
+			},
+			nodes: map[string]*corev1.Node{TestNode1: kubeNode},
+		})
+
+		err := s.controller.syncReplicaEvictionRequested(lhNode, kubeNode)
+		c.Assert(err, IsNil)
+
+		r, err := s.lhClient.LonghornV1beta2().Replicas(TestNamespace).Get(
+			context.TODO(), "src-replica", metav1.GetOptions{})
+		c.Assert(err, IsNil)
+		c.Assert(r.Spec.EvictionRequested, Equals, true)
+
+		r, err = s.lhClient.LonghornV1beta2().Replicas(TestNamespace).Get(
+			context.TODO(), "clone-replica", metav1.GetOptions{})
+		c.Assert(err, IsNil)
+		c.Assert(r.Spec.EvictionRequested, Equals, true)
+	}
+
+	// ----------------------------------------------------------------
+	// Test 2 — block-for-eviction + cordoned: both evicted
+	//
+	// NodeDrainPolicy=block-for-eviction and node is cordoned: every replica
+	// including src and clone on the node is unconditionally evicted.
+	// ----------------------------------------------------------------
+	{
+		s.SetUpTest(c)
+
+		lhNode := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusTrue, "")
+		lhNode.Status.DiskStatus[TestDiskID1].ScheduledReplica = map[string]int64{
+			"src-replica": 0, "clone-replica": 0,
+		}
+
+		kubeNode := newKubernetesNode(TestNode1,
+			corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse,
+			corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+		kubeNode.Spec.Unschedulable = true
+
+		s.initTest(c, &NodeControllerFixture{
+			lhNodes: map[string]*longhorn.Node{TestNode1: lhNode},
+			lhReplicas: []*longhorn.Replica{
+				newSrcReplica("src-replica", "src-volume", TestNode1, TestDiskID1),
+				newCloneReplica("clone-replica", "clone-volume", TestNode1, TestDiskID1, "src-replica"),
+			},
+			lhSettings: map[string]*longhorn.Setting{
+				string(types.SettingNameNodeDrainPolicy): newSetting(
+					string(types.SettingNameNodeDrainPolicy),
+					string(types.NodeDrainPolicyBlockForEviction)),
+			},
+			nodes: map[string]*corev1.Node{TestNode1: kubeNode},
+		})
+
+		err := s.controller.syncReplicaEvictionRequested(lhNode, kubeNode)
+		c.Assert(err, IsNil)
+
+		r, err := s.lhClient.LonghornV1beta2().Replicas(TestNamespace).Get(
+			context.TODO(), "src-replica", metav1.GetOptions{})
+		c.Assert(err, IsNil)
+		c.Assert(r.Spec.EvictionRequested, Equals, true)
+
+		r, err = s.lhClient.LonghornV1beta2().Replicas(TestNamespace).Get(
+			context.TODO(), "clone-replica", metav1.GetOptions{})
+		c.Assert(err, IsNil)
+		c.Assert(r.Spec.EvictionRequested, Equals, true)
+	}
+
+	// ----------------------------------------------------------------
+	// Test 3 — block-for-eviction-if-contains-last-replica + cordoned
+	//          (both last): both evicted
+	//
+	// No IM/PDB objects are registered in the fixture, so
+	// ListVolumePDBProtectedHealthyReplicasRO returns empty for every
+	// volume → hasPDBOnAnotherNode=false → shouldEvictReplica=true.
+	// Both src and clone are in ScheduledReplica and are treated as
+	// "last healthy replica", so both are evicted by the main loop.
+	// ----------------------------------------------------------------
+	{
+		s.SetUpTest(c)
+
+		lhNode := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusTrue, "")
+		lhNode.Status.DiskStatus[TestDiskID1].ScheduledReplica = map[string]int64{
+			"src-replica": 0, "clone-replica": 0,
+		}
+
+		kubeNode := newKubernetesNode(TestNode1,
+			corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse,
+			corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+		kubeNode.Spec.Unschedulable = true
+
+		s.initTest(c, &NodeControllerFixture{
+			lhNodes: map[string]*longhorn.Node{TestNode1: lhNode},
+			lhReplicas: []*longhorn.Replica{
+				newSrcReplica("src-replica", "src-volume", TestNode1, TestDiskID1),
+				newCloneReplica("clone-replica", "clone-volume", TestNode1, TestDiskID1, "src-replica"),
+			},
+			lhSettings: map[string]*longhorn.Setting{
+				string(types.SettingNameNodeDrainPolicy): newSetting(
+					string(types.SettingNameNodeDrainPolicy),
+					string(types.NodeDrainPolicyBlockForEvictionIfContainsLastReplica)),
+			},
+			nodes: map[string]*corev1.Node{TestNode1: kubeNode},
+		})
+
+		err := s.controller.syncReplicaEvictionRequested(lhNode, kubeNode)
+		c.Assert(err, IsNil)
+
+		r, err := s.lhClient.LonghornV1beta2().Replicas(TestNamespace).Get(
+			context.TODO(), "src-replica", metav1.GetOptions{})
+		c.Assert(err, IsNil)
+		c.Assert(r.Spec.EvictionRequested, Equals, true)
+
+		r, err = s.lhClient.LonghornV1beta2().Replicas(TestNamespace).Get(
+			context.TODO(), "clone-replica", metav1.GetOptions{})
+		c.Assert(err, IsNil)
+		c.Assert(r.Spec.EvictionRequested, Equals, true)
+	}
+}
+
+// TestAlignDiskSpecAndStatusRecordsConfiguredDiskPath covers longhorn/longhorn#13893:
+// without the configured path in the status, a disk whose creation failed leaves
+// nothing behind to identify the device that has to be released.
+func (s *NodeControllerSuite) TestAlignDiskSpecAndStatusRecordsConfiguredDiskPath(c *C) {
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusTrue, "")
+	node.Spec.Disks = map[string]longhorn.DiskSpec{
+		TestDiskID1: {
+			Type:            longhorn.DiskTypeBlock,
+			Path:            "0000:05:00.0",
+			DiskDriver:      longhorn.DiskDriverAuto,
+			AllowScheduling: true,
+		},
+	}
+	// A fresh disk starts with no recorded path, so the configured path must be
+	// filled in before creation to identify the device on removal.
+	node.Status.DiskStatus = map[string]*longhorn.DiskStatus{}
+
+	s.controller.alignDiskSpecAndStatus(node)
+
+	diskStatus, ok := node.Status.DiskStatus[TestDiskID1]
+	c.Assert(ok, Equals, true)
+	c.Assert(diskStatus.DiskPath, Equals, "0000:05:00.0")
+}
+
+// TestAlignDiskSpecAndStatusDropsRemovedDisks covers longhorn/longhorn#13893:
+// a removed disk must not keep a status entry, since the node validator rejects
+// every node update while the spec and the status disks disagree.
+func (s *NodeControllerSuite) TestAlignDiskSpecAndStatusDropsRemovedDisks(c *C) {
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusTrue, "")
+	node.Spec.Disks = map[string]longhorn.DiskSpec{}
+	node.Status.DiskStatus = map[string]*longhorn.DiskStatus{
+		"block-disk": {
+			Type:     longhorn.DiskTypeBlock,
+			DiskPath: "0000:05:00.0",
+		},
+		"filesystem-disk": {
+			Type:     longhorn.DiskTypeFilesystem,
+			DiskPath: TestDefaultDataPath,
+		},
+	}
+
+	// There is no running instance manager, so releasing the block device fails.
+	s.controller.alignDiskSpecAndStatus(node)
+
+	c.Assert(node.Status.DiskStatus, HasLen, 0)
+}
+
+func (s *NodeControllerSuite) TestAlignDiskSpecAndStatusDropsNilDiskStatus(c *C) {
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusTrue, "")
+	node.Spec.Disks = map[string]longhorn.DiskSpec{}
+	node.Status.DiskStatus = map[string]*longhorn.DiskStatus{"stale-disk": nil}
+
+	s.controller.alignDiskSpecAndStatus(node)
+
+	_, ok := node.Status.DiskStatus["stale-disk"]
+	c.Assert(ok, Equals, false)
+}
+
+// TestAlignDiskSpecAndStatusKeepsFilesystemDiskUntouched guards the block-disk
+// path recording from changing how filesystem-type disks are handled.
+func (s *NodeControllerSuite) TestAlignDiskSpecAndStatusKeepsFilesystemDiskUntouched(c *C) {
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusTrue, "")
+	specDiskPath := node.Spec.Disks[TestDiskID1].Path
+
+	s.controller.alignDiskSpecAndStatus(node)
+
+	diskStatus, ok := node.Status.DiskStatus[TestDiskID1]
+	c.Assert(ok, Equals, true)
+	c.Assert(diskStatus.Type, Equals, longhorn.DiskTypeFilesystem)
+	c.Assert(diskStatus.DiskPath, Equals, specDiskPath)
+	c.Assert(types.GetCondition(diskStatus.Conditions, longhorn.DiskConditionTypeReady).Status, Equals, longhorn.ConditionStatusTrue)
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersDoesNotCreateDefaultV2IMDuringLiveUpgrade(c *C) {
+	oldSkipListerCheck := datastore.SkipListerCheck
+	datastore.SkipListerCheck = true
+	defer func() {
+		datastore.SkipListerCheck = oldSkipListerCheck
+	}()
+
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusUnknown, "")
+	oldIM := newInstanceManager(
+		"old-v2-im",
+		longhorn.InstanceManagerStateRunning,
+		TestOwnerID1,
+		TestNode1,
+		TestIP1,
+		map[string]longhorn.InstanceProcess{
+			TestEngineName: {
+				Status: longhorn.InstanceProcessStatus{
+					State: longhorn.InstanceStateRunning,
+				},
+			},
+		},
+		nil,
+		nil,
+		longhorn.DataEngineTypeV2,
+		TestExtraInstanceManagerImage,
+		false,
+	)
+	kubeNode := newKubernetesNode(TestNode1, corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+	kubeNode.Status.Capacity = corev1.ResourceList{
+		corev1.ResourceName("hugepages-2Mi"): resource.MustParse("4096Mi"),
+	}
+	imu := newInstanceManagerUpgrade("upgrade-test-node", TestNode1, TestInstanceManagerImage, longhorn.InstanceManagerUpgradeStatePending)
+
+	fixture := &NodeControllerFixture{
+		lhNodes: map[string]*longhorn.Node{
+			TestNode1: node,
+		},
+		lhSettings: map[string]*longhorn.Setting{
+			string(types.SettingNameDefaultInstanceManagerImage):          newDefaultInstanceManagerImageSetting(),
+			string(types.SettingNameAllowInstanceManagerAutomaticUpgrade): newSetting(string(types.SettingNameAllowInstanceManagerAutomaticUpgrade), `{"v2":"true"}`),
+			string(types.SettingNameV1DataEngine):                         newSetting(string(types.SettingNameV1DataEngine), "false"),
+			string(types.SettingNameV2DataEngine):                         newSetting(string(types.SettingNameV2DataEngine), "true"),
+		},
+		lhInstanceManagers: map[string]*longhorn.InstanceManager{
+			oldIM.Name: oldIM,
+		},
+		lhInstanceManagerUpgrades: map[string]*longhorn.InstanceManagerUpgrade{
+			imu.Name: imu,
+		},
+		pods: map[string]*corev1.Pod{
+			oldIM.Name: newPod(&corev1.PodStatus{PodIP: TestIP1, Phase: corev1.PodRunning}, oldIM.Name, TestNamespace, TestNode1),
+		},
+		nodes: map[string]*corev1.Node{
+			TestNode1: kubeNode,
+		},
+	}
+	s.initTest(c, fixture)
+
+	err := s.controller.syncInstanceManagers(node)
+	c.Assert(err, IsNil)
+
+	instanceManagers, err := s.lhClient.LonghornV1beta2().InstanceManagers(TestNamespace).List(context.TODO(), metav1.ListOptions{})
+	c.Assert(err, IsNil)
+	c.Assert(instanceManagers.Items, HasLen, 1)
+	c.Assert(instanceManagers.Items[0].Name, Equals, oldIM.Name)
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersKeepsPodlessV2IMWhenAutomaticUpgradeDisabled(c *C) {
+	oldSkipListerCheck := datastore.SkipListerCheck
+	datastore.SkipListerCheck = true
+	defer func() {
+		datastore.SkipListerCheck = oldSkipListerCheck
+	}()
+
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusUnknown, "")
+	oldIM := newInstanceManager(
+		"old-v2-im",
+		longhorn.InstanceManagerStateRunning,
+		TestOwnerID1,
+		TestNode1,
+		TestIP1,
+		nil,
+		nil,
+		nil,
+		longhorn.DataEngineTypeV2,
+		TestExtraInstanceManagerImage,
+		false,
+	)
+	kubeNode := newKubernetesNode(TestNode1, corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+	kubeNode.Status.Capacity = corev1.ResourceList{
+		corev1.ResourceName("hugepages-2Mi"): resource.MustParse("4096Mi"),
+	}
+
+	fixture := &NodeControllerFixture{
+		lhNodes: map[string]*longhorn.Node{
+			TestNode1: node,
+		},
+		lhSettings: map[string]*longhorn.Setting{
+			string(types.SettingNameDefaultInstanceManagerImage):          newDefaultInstanceManagerImageSetting(),
+			string(types.SettingNameAllowInstanceManagerAutomaticUpgrade): newSetting(string(types.SettingNameAllowInstanceManagerAutomaticUpgrade), `{"v2":"false"}`),
+			string(types.SettingNameV1DataEngine):                         newSetting(string(types.SettingNameV1DataEngine), "false"),
+			string(types.SettingNameV2DataEngine):                         newSetting(string(types.SettingNameV2DataEngine), "true"),
+		},
+		lhInstanceManagers: map[string]*longhorn.InstanceManager{
+			oldIM.Name: oldIM,
+		},
+		nodes: map[string]*corev1.Node{
+			TestNode1: kubeNode,
+		},
+	}
+	s.initTest(c, fixture)
+
+	err := s.controller.syncInstanceManagers(node)
+	c.Assert(err, IsNil)
+
+	instanceManagers, err := s.lhClient.LonghornV1beta2().InstanceManagers(TestNamespace).List(context.TODO(), metav1.ListOptions{})
+	c.Assert(err, IsNil)
+	c.Assert(instanceManagers.Items, HasLen, 1)
+	c.Assert(instanceManagers.Items[0].Name, Equals, oldIM.Name)
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersDoesNotCreateDefaultV2IMForUnknownSourceDuringOfflineUpgrade(c *C) {
+	oldSkipListerCheck := datastore.SkipListerCheck
+	datastore.SkipListerCheck = true
+	defer func() {
+		datastore.SkipListerCheck = oldSkipListerCheck
+	}()
+
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusUnknown, "")
+	oldIM := newInstanceManager(
+		"old-v2-im",
+		longhorn.InstanceManagerStateUnknown,
+		TestOwnerID1,
+		TestNode1,
+		TestIP1,
+		nil,
+		nil,
+		nil,
+		longhorn.DataEngineTypeV2,
+		TestExtraInstanceManagerImage,
+		false,
+	)
+	kubeNode := newKubernetesNode(TestNode1, corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+	kubeNode.Status.Capacity = corev1.ResourceList{
+		corev1.ResourceName("hugepages-2Mi"): resource.MustParse("4096Mi"),
+	}
+
+	fixture := &NodeControllerFixture{
+		lhNodes: map[string]*longhorn.Node{
+			TestNode1: node,
+		},
+		lhSettings: map[string]*longhorn.Setting{
+			string(types.SettingNameDefaultInstanceManagerImage):          newDefaultInstanceManagerImageSetting(),
+			string(types.SettingNameAllowInstanceManagerAutomaticUpgrade): newSetting(string(types.SettingNameAllowInstanceManagerAutomaticUpgrade), `{"v2":"false"}`),
+			string(types.SettingNameV1DataEngine):                         newSetting(string(types.SettingNameV1DataEngine), "false"),
+			string(types.SettingNameV2DataEngine):                         newSetting(string(types.SettingNameV2DataEngine), "true"),
+		},
+		lhInstanceManagers: map[string]*longhorn.InstanceManager{
+			oldIM.Name: oldIM,
+		},
+		nodes: map[string]*corev1.Node{
+			TestNode1: kubeNode,
+		},
+	}
+	s.initTest(c, fixture)
+
+	c.Assert(s.controller.syncInstanceManagers(node), IsNil)
+	instanceManagers, err := s.lhClient.LonghornV1beta2().InstanceManagers(TestNamespace).List(context.TODO(), metav1.ListOptions{})
+	c.Assert(err, IsNil)
+	c.Assert(instanceManagers.Items, HasLen, 1)
+	c.Assert(instanceManagers.Items[0].Name, Equals, oldIM.Name)
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersReplacesPodBackedV2IMDuringOfflineUpgrade(c *C) {
+	oldSkipListerCheck := datastore.SkipListerCheck
+	datastore.SkipListerCheck = true
+	defer func() {
+		datastore.SkipListerCheck = oldSkipListerCheck
+	}()
+
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusUnknown, "")
+	oldIM := newInstanceManager(
+		"old-v2-im",
+		longhorn.InstanceManagerStateRunning,
+		TestOwnerID1,
+		TestNode1,
+		TestIP1,
+		nil,
+		nil,
+		nil,
+		longhorn.DataEngineTypeV2,
+		TestExtraInstanceManagerImage,
+		false,
+	)
+	kubeNode := newKubernetesNode(TestNode1, corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+	kubeNode.Status.Capacity = corev1.ResourceList{
+		corev1.ResourceName("hugepages-2Mi"): resource.MustParse("4096Mi"),
+	}
+
+	fixture := &NodeControllerFixture{
+		lhNodes: map[string]*longhorn.Node{
+			TestNode1: node,
+		},
+		lhSettings: map[string]*longhorn.Setting{
+			string(types.SettingNameDefaultInstanceManagerImage):          newDefaultInstanceManagerImageSetting(),
+			string(types.SettingNameAllowInstanceManagerAutomaticUpgrade): newSetting(string(types.SettingNameAllowInstanceManagerAutomaticUpgrade), `{"v2":"false"}`),
+			string(types.SettingNameV1DataEngine):                         newSetting(string(types.SettingNameV1DataEngine), "false"),
+			string(types.SettingNameV2DataEngine):                         newSetting(string(types.SettingNameV2DataEngine), "true"),
+		},
+		lhInstanceManagers: map[string]*longhorn.InstanceManager{
+			oldIM.Name: oldIM,
+		},
+		pods: map[string]*corev1.Pod{
+			oldIM.Name: newPod(&corev1.PodStatus{PodIP: TestIP1, Phase: corev1.PodRunning}, oldIM.Name, TestNamespace, TestNode1),
+		},
+		nodes: map[string]*corev1.Node{
+			TestNode1: kubeNode,
+		},
+	}
+	s.initTest(c, fixture)
+
+	c.Assert(s.controller.syncInstanceManagers(node), IsNil)
+	instanceManagers, err := s.lhClient.LonghornV1beta2().InstanceManagers(TestNamespace).List(context.TODO(), metav1.ListOptions{})
+	c.Assert(err, IsNil)
+	c.Assert(instanceManagers.Items, HasLen, 1)
+	c.Assert(instanceManagers.Items[0].Name, Not(Equals), oldIM.Name)
+	c.Assert(instanceManagers.Items[0].Spec.Image, Equals, TestInstanceManagerImage)
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersDoesNotCreateDefaultV2IMWithRunningInstancesDuringOfflineUpgrade(c *C) {
+	oldSkipListerCheck := datastore.SkipListerCheck
+	datastore.SkipListerCheck = true
+	defer func() {
+		datastore.SkipListerCheck = oldSkipListerCheck
+	}()
+
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusUnknown, "")
+	oldIM := newInstanceManager(
+		"old-v2-im",
+		longhorn.InstanceManagerStateRunning,
+		TestOwnerID1,
+		TestNode1,
+		TestIP1,
+		map[string]longhorn.InstanceProcess{
+			TestEngineName: {
+				Status: longhorn.InstanceProcessStatus{
+					State: longhorn.InstanceStateRunning,
+				},
+			},
+		},
+		nil,
+		nil,
+		longhorn.DataEngineTypeV2,
+		TestExtraInstanceManagerImage,
+		false,
+	)
+	kubeNode := newKubernetesNode(TestNode1, corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+	kubeNode.Status.Capacity = corev1.ResourceList{
+		corev1.ResourceName("hugepages-2Mi"): resource.MustParse("4096Mi"),
+	}
+
+	fixture := &NodeControllerFixture{
+		lhNodes: map[string]*longhorn.Node{
+			TestNode1: node,
+		},
+		lhSettings: map[string]*longhorn.Setting{
+			string(types.SettingNameDefaultInstanceManagerImage):          newDefaultInstanceManagerImageSetting(),
+			string(types.SettingNameAllowInstanceManagerAutomaticUpgrade): newSetting(string(types.SettingNameAllowInstanceManagerAutomaticUpgrade), `{"v2":"false"}`),
+			string(types.SettingNameV1DataEngine):                         newSetting(string(types.SettingNameV1DataEngine), "false"),
+			string(types.SettingNameV2DataEngine):                         newSetting(string(types.SettingNameV2DataEngine), "true"),
+		},
+		lhInstanceManagers: map[string]*longhorn.InstanceManager{
+			oldIM.Name: oldIM,
+		},
+		pods: map[string]*corev1.Pod{
+			oldIM.Name: newPod(&corev1.PodStatus{PodIP: TestIP1, Phase: corev1.PodRunning}, oldIM.Name, TestNamespace, TestNode1),
+		},
+		nodes: map[string]*corev1.Node{
+			TestNode1: kubeNode,
+		},
+	}
+	s.initTest(c, fixture)
+
+	c.Assert(s.controller.syncInstanceManagers(node), IsNil)
+	instanceManagers, err := s.lhClient.LonghornV1beta2().InstanceManagers(TestNamespace).List(context.TODO(), metav1.ListOptions{})
+	c.Assert(err, IsNil)
+	c.Assert(instanceManagers.Items, HasLen, 1)
+	c.Assert(instanceManagers.Items[0].Name, Equals, oldIM.Name)
+
+	// A manager upgrade can update the default image before live upgrade is enabled.
+	// Enabling it afterwards must keep the existing source IM as the only active V2 IM.
+	automaticUpgradeSetting, err := s.lhClient.LonghornV1beta2().Settings(TestNamespace).Get(context.TODO(), string(types.SettingNameAllowInstanceManagerAutomaticUpgrade), metav1.GetOptions{})
+	c.Assert(err, IsNil)
+	automaticUpgradeSetting.Value = `{"v2":"true"}`
+	automaticUpgradeSetting, err = s.lhClient.LonghornV1beta2().Settings(TestNamespace).Update(context.TODO(), automaticUpgradeSetting, metav1.UpdateOptions{})
+	c.Assert(err, IsNil)
+	c.Assert(s.lhSettingsIndexer.Update(automaticUpgradeSetting), IsNil)
+
+	c.Assert(s.controller.syncInstanceManagers(node), IsNil)
+	instanceManagers, err = s.lhClient.LonghornV1beta2().InstanceManagers(TestNamespace).List(context.TODO(), metav1.ListOptions{})
+	c.Assert(err, IsNil)
+	c.Assert(instanceManagers.Items, HasLen, 1)
+	c.Assert(instanceManagers.Items[0].Name, Equals, oldIM.Name)
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersPreservesPodBackedV2IMOverErroredIM(c *C) {
+	oldSkipListerCheck := datastore.SkipListerCheck
+	datastore.SkipListerCheck = true
+	defer func() {
+		datastore.SkipListerCheck = oldSkipListerCheck
+	}()
+
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusUnknown, "")
+	activeIM := newInstanceManager(
+		"active-v2-im",
+		longhorn.InstanceManagerStateRunning,
+		TestOwnerID1,
+		TestNode1,
+		TestIP1,
+		nil,
+		nil,
+		nil,
+		longhorn.DataEngineTypeV2,
+		TestExtraInstanceManagerImage,
+		false,
+	)
+	erroredIM := newInstanceManager(
+		"errored-v2-im",
+		longhorn.InstanceManagerStateError,
+		TestOwnerID1,
+		TestNode1,
+		"",
+		nil,
+		nil,
+		nil,
+		longhorn.DataEngineTypeV2,
+		"stale-instance-manager-image",
+		false,
+	)
+	kubeNode := newKubernetesNode(TestNode1, corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+	kubeNode.Status.Capacity = corev1.ResourceList{
+		corev1.ResourceName("hugepages-2Mi"): resource.MustParse("4096Mi"),
+	}
+
+	fixture := &NodeControllerFixture{
+		lhNodes: map[string]*longhorn.Node{
+			TestNode1: node,
+		},
+		lhSettings: map[string]*longhorn.Setting{
+			string(types.SettingNameDefaultInstanceManagerImage):          newDefaultInstanceManagerImageSetting(),
+			string(types.SettingNameAllowInstanceManagerAutomaticUpgrade): newSetting(string(types.SettingNameAllowInstanceManagerAutomaticUpgrade), `{"v2":"true"}`),
+			string(types.SettingNameV1DataEngine):                         newSetting(string(types.SettingNameV1DataEngine), "false"),
+			string(types.SettingNameV2DataEngine):                         newSetting(string(types.SettingNameV2DataEngine), "true"),
+		},
+		lhInstanceManagers: map[string]*longhorn.InstanceManager{
+			activeIM.Name:  activeIM,
+			erroredIM.Name: erroredIM,
+		},
+		pods: map[string]*corev1.Pod{
+			activeIM.Name: newPod(&corev1.PodStatus{PodIP: TestIP1, Phase: corev1.PodRunning}, activeIM.Name, TestNamespace, TestNode1),
+		},
+		nodes: map[string]*corev1.Node{
+			TestNode1: kubeNode,
+		},
+	}
+	s.initTest(c, fixture)
+
+	c.Assert(s.controller.syncInstanceManagers(node), IsNil)
+	instanceManagers, err := s.lhClient.LonghornV1beta2().InstanceManagers(TestNamespace).List(context.TODO(), metav1.ListOptions{})
+	c.Assert(err, IsNil)
+	c.Assert(instanceManagers.Items, HasLen, 1)
+	c.Assert(instanceManagers.Items[0].Name, Equals, activeIM.Name)
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersCleansUpStoppedRedundantV2IM(c *C) {
+	oldSkipListerCheck := datastore.SkipListerCheck
+	datastore.SkipListerCheck = true
+	defer func() {
+		datastore.SkipListerCheck = oldSkipListerCheck
+	}()
+
+	node := newNode(TestNode1, TestNamespace, true, longhorn.ConditionStatusUnknown, "")
+	stoppedIM := newInstanceManager(
+		"stopped-v2-im",
+		longhorn.InstanceManagerStateStopped,
+		TestOwnerID1,
+		TestNode1,
+		"",
+		nil,
+		nil,
+		nil,
+		longhorn.DataEngineTypeV2,
+		TestExtraInstanceManagerImage,
+		false,
+	)
+	kubeNode := newKubernetesNode(TestNode1, corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue)
+	kubeNode.Status.Capacity = corev1.ResourceList{
+		corev1.ResourceName("hugepages-2Mi"): resource.MustParse("4096Mi"),
+	}
+
+	fixture := &NodeControllerFixture{
+		lhNodes: map[string]*longhorn.Node{
+			TestNode1: node,
+		},
+		lhSettings: map[string]*longhorn.Setting{
+			string(types.SettingNameDefaultInstanceManagerImage): newDefaultInstanceManagerImageSetting(),
+			string(types.SettingNameV1DataEngine):                newSetting(string(types.SettingNameV1DataEngine), "false"),
+			string(types.SettingNameV2DataEngine):                newSetting(string(types.SettingNameV2DataEngine), "true"),
+		},
+		lhInstanceManagers: map[string]*longhorn.InstanceManager{
+			stoppedIM.Name: stoppedIM,
+		},
+		nodes: map[string]*corev1.Node{
+			TestNode1: kubeNode,
+		},
+	}
+	s.initTest(c, fixture)
+
+	err := s.controller.syncInstanceManagers(node)
+	c.Assert(err, IsNil)
+
+	instanceManagers, err := s.lhClient.LonghornV1beta2().InstanceManagers(TestNamespace).List(context.TODO(), metav1.ListOptions{})
+	c.Assert(err, IsNil)
+	c.Assert(instanceManagers.Items, HasLen, 1)
+	c.Assert(instanceManagers.Items[0].Name, Not(Equals), stoppedIM.Name)
+	c.Assert(instanceManagers.Items[0].Spec.Image, Equals, TestInstanceManagerImage)
+	c.Assert(instanceManagers.Items[0].Spec.DataEngine, Equals, longhorn.DataEngineTypeV2)
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersKeepsV2IMOnOtherNodeDuringRollingLiveUpgrade(c *C) {
+	oldSkipListerCheck := datastore.SkipListerCheck
+	datastore.SkipListerCheck = true
+	defer func() {
+		datastore.SkipListerCheck = oldSkipListerCheck
+	}()
+
+	node := newNode(TestNode2, TestNamespace, true, longhorn.ConditionStatusUnknown, "")
+	oldIM := newInstanceManager(
+		"old-v2-im-other-node",
+		longhorn.InstanceManagerStateRunning,
+		TestOwnerID1,
+		TestNode2,
+		TestIP2,
+		nil,
+		nil,
+		nil,
+		longhorn.DataEngineTypeV2,
+		TestExtraInstanceManagerImage,
+		false,
+	)
+	imuc := &longhorn.InstanceManagerUpgradeControl{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      types.InstanceManagerUpgradeControlName,
+			Namespace: TestNamespace,
+		},
+		Spec: longhorn.InstanceManagerUpgradeControlSpec{
+			TargetImage: TestInstanceManagerImage,
+		},
+		Status: longhorn.InstanceManagerUpgradeControlStatus{
+			CurrentNode: TestNode1,
+			Nodes: map[string]longhorn.NodeUpgradeInfo{
+				TestNode1: {
+					State: longhorn.NodeUpgradeStateInProgress,
+				},
+				TestNode2: {
+					State: longhorn.NodeUpgradeStatePending,
+				},
+			},
+		},
+	}
+
+	fixture := &NodeControllerFixture{
+		lhNodes: map[string]*longhorn.Node{
+			TestNode2: node,
+		},
+		lhSettings: map[string]*longhorn.Setting{
+			string(types.SettingNameDefaultInstanceManagerImage): newDefaultInstanceManagerImageSetting(),
+			string(types.SettingNameV1DataEngine):                newSetting(string(types.SettingNameV1DataEngine), "false"),
+			string(types.SettingNameV2DataEngine):                newSetting(string(types.SettingNameV2DataEngine), "true"),
+		},
+		lhInstanceManagers: map[string]*longhorn.InstanceManager{
+			oldIM.Name: oldIM,
+		},
+		lhInstanceManagerUpgradeControls: map[string]*longhorn.InstanceManagerUpgradeControl{
+			imuc.Name: imuc,
+		},
+		nodes: map[string]*corev1.Node{
+			TestNode2: newKubernetesNode(TestNode2, corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionFalse, corev1.ConditionTrue),
+		},
+	}
+	s.initTest(c, fixture)
+
+	err := s.controller.syncInstanceManagers(node)
+	c.Assert(err, IsNil)
+
+	instanceManagers, err := s.lhClient.LonghornV1beta2().InstanceManagers(TestNamespace).List(context.TODO(), metav1.ListOptions{})
+	c.Assert(err, IsNil)
+	c.Assert(instanceManagers.Items, HasLen, 1)
+	c.Assert(instanceManagers.Items[0].Name, Equals, oldIM.Name)
 }

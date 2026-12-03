@@ -15,8 +15,9 @@ import (
 	clientset "k8s.io/client-go/kubernetes"
 
 	"github.com/longhorn/longhorn-manager/datastore"
-	longhorn "github.com/longhorn/longhorn-manager/k8s/pkg/apis/longhorn/v1beta2"
 	"github.com/longhorn/longhorn-manager/types"
+
+	longhorn "github.com/longhorn/longhorn-manager/k8s/pkg/apis/longhorn/v1beta2"
 )
 
 const (
@@ -64,6 +65,14 @@ func NewAttacherDeployment(namespace, serviceAccount, attacherImage, rootDir str
 			"--v=2",
 			"--csi-address=$(ADDRESS)",
 			"--timeout=1m50s",
+			// Some special volume provisioning methods, like full-copy clone or
+			// restore, take time to pull data from an external source. Before the
+			// data copy finishes, the volume is not ready for workloads.
+			// ControllerPublishVolume will be rejected and retried multiple times
+			// with error "not ready for workloads" during this period.
+			// Using a small max retry interval helps reduce the volume idle time
+			// after it becomes ready.
+			"--retry-interval-max=1m",
 			"--leader-election",
 			"--leader-election-namespace=$(POD_NAMESPACE)",
 			fmt.Sprintf("--kube-api-qps=%v", types.KubeAPIQPS),
@@ -94,7 +103,7 @@ func NewAttacherDeployment(namespace, serviceAccount, attacherImage, rootDir str
 
 func (a *AttacherDeployment) Deploy(kubeClient *clientset.Clientset) error {
 	return deploy(kubeClient, a.deployment, "deployment",
-		deploymentCreateFunc, deploymentDeleteFunc, deploymentGetFunc)
+		deploymentCreateFunc, deploymentDeleteFunc, deploymentGetFunc, deploymentUpdateFunc)
 }
 
 func (a *AttacherDeployment) Cleanup(kubeClient *clientset.Clientset) {
@@ -155,7 +164,7 @@ func NewProvisionerDeployment(namespace, serviceAccount, provisionerImage, rootD
 
 func (p *ProvisionerDeployment) Deploy(kubeClient *clientset.Clientset) error {
 	return deploy(kubeClient, p.deployment, "deployment",
-		deploymentCreateFunc, deploymentDeleteFunc, deploymentGetFunc)
+		deploymentCreateFunc, deploymentDeleteFunc, deploymentGetFunc, deploymentUpdateFunc)
 }
 
 func (p *ProvisionerDeployment) Cleanup(kubeClient *clientset.Clientset) {
@@ -182,6 +191,14 @@ func NewResizerDeployment(namespace, serviceAccount, resizerImage, rootDir strin
 			"--v=2",
 			"--csi-address=$(ADDRESS)",
 			"--timeout=1m50s",
+			// Some special volume provisioning methods, like full-copy clone or
+			// restore, take time to pull data from an external source. Before the
+			// data copy finishes, the volume is not ready for workloads.
+			// ControllerExpandVolume will be rejected and retried multiple times
+			// during this period.
+			// Using a small max retry interval helps reduce the volume idle time
+			// after it becomes ready.
+			"--retry-interval-max=1m",
 			"--leader-election",
 			"--leader-election-namespace=$(POD_NAMESPACE)",
 			"--leader-election-namespace=$(POD_NAMESPACE)",
@@ -222,7 +239,7 @@ func NewResizerDeployment(namespace, serviceAccount, resizerImage, rootDir strin
 
 func (p *ResizerDeployment) Deploy(kubeClient *clientset.Clientset) error {
 	return deploy(kubeClient, p.deployment, "deployment",
-		deploymentCreateFunc, deploymentDeleteFunc, deploymentGetFunc)
+		deploymentCreateFunc, deploymentDeleteFunc, deploymentGetFunc, deploymentUpdateFunc)
 }
 
 func (p *ResizerDeployment) Cleanup(kubeClient *clientset.Clientset) {
@@ -237,7 +254,27 @@ type SnapshotterDeployment struct {
 }
 
 func NewSnapshotterDeployment(namespace, serviceAccount, snapshotterImage, rootDir string, replicaCount int, podAntiAffinityPreset string, tolerations []corev1.Toleration,
-	tolerationsString, priorityClass, registrySecret string, imagePullPolicy corev1.PullPolicy, nodeSelector map[string]string, resources *corev1.ResourceRequirements) *SnapshotterDeployment {
+	tolerationsString, priorityClass, registrySecret string, imagePullPolicy corev1.PullPolicy, nodeSelector map[string]string, resources *corev1.ResourceRequirements,
+	volumeGroupSnapshotEnabled bool) *SnapshotterDeployment {
+
+	args := []string{
+		"--v=2",
+		"--csi-address=$(ADDRESS)",
+		"--timeout=1m50s",
+		"--leader-election",
+		"--leader-election-namespace=$(POD_NAMESPACE)",
+		fmt.Sprintf("--kube-api-qps=%v", types.KubeAPIQPS),
+		fmt.Sprintf("--kube-api-burst=%v", types.KubeAPIBurst),
+		fmt.Sprintf("--http-endpoint=:%v", types.CSISidecarMetricsPort),
+	}
+	if volumeGroupSnapshotEnabled {
+		// The CSIVolumeGroupSnapshot feature gate is disabled by default in
+		// csi-snapshotter. It must only be enabled when the VolumeGroupSnapshot
+		// CRDs are installed: with the gate on and the CRDs missing, the sidecar
+		// blocks on informer cache sync and stops serving regular volume
+		// snapshots. The caller is responsible for verifying the CRDs exist.
+		args = append(args, "--feature-gates=CSIVolumeGroupSnapshot=true")
+	}
 
 	deployment := getCommonDeployment(
 		types.CSISnapshotterName,
@@ -245,16 +282,7 @@ func NewSnapshotterDeployment(namespace, serviceAccount, snapshotterImage, rootD
 		serviceAccount,
 		snapshotterImage,
 		rootDir,
-		[]string{
-			"--v=2",
-			"--csi-address=$(ADDRESS)",
-			"--timeout=1m50s",
-			"--leader-election",
-			"--leader-election-namespace=$(POD_NAMESPACE)",
-			fmt.Sprintf("--kube-api-qps=%v", types.KubeAPIQPS),
-			fmt.Sprintf("--kube-api-burst=%v", types.KubeAPIBurst),
-			fmt.Sprintf("--http-endpoint=:%v", types.CSISidecarMetricsPort),
-		},
+		args,
 		int32(replicaCount),
 		podAntiAffinityPreset,
 		tolerations,
@@ -279,7 +307,7 @@ func NewSnapshotterDeployment(namespace, serviceAccount, snapshotterImage, rootD
 
 func (p *SnapshotterDeployment) Deploy(kubeClient *clientset.Clientset) error {
 	return deploy(kubeClient, p.deployment, "deployment",
-		deploymentCreateFunc, deploymentDeleteFunc, deploymentGetFunc)
+		deploymentCreateFunc, deploymentDeleteFunc, deploymentGetFunc, deploymentUpdateFunc)
 }
 
 func (p *SnapshotterDeployment) Cleanup(kubeClient *clientset.Clientset) {
@@ -295,12 +323,25 @@ type PluginDeployment struct {
 
 func NewPluginDeployment(namespace, serviceAccount, nodeDriverRegistrarImage, livenessProbeImage, managerImage, managerURL, rootDir string,
 	tolerations []corev1.Toleration, tolerationsString, priorityClass, registrySecret string, imagePullPolicy corev1.PullPolicy, nodeSelector map[string]string,
-	endpointNetworkForRWXVolumeSetting *longhorn.Setting, resourceLimits *types.ComponentResourceLimits) *PluginDeployment {
+	endpointNetworkForRWXVolumeSetting *longhorn.Setting, resourceLimits *types.ComponentResourceLimits, volumeGroupSnapshotEnabled bool) *PluginDeployment {
 	linuxNodeSelector := make(map[string]string, len(nodeSelector)+1)
 	for key, value := range nodeSelector {
 		linuxNodeSelector[key] = value
 	}
 	linuxNodeSelector[corev1.LabelOSStable] = "linux"
+
+	pluginArgs := []string{
+		"longhorn-manager",
+		"-d",
+		"csi",
+		"--nodeid=$(NODE_ID)",
+		"--endpoint=$(CSI_ENDPOINT)",
+		fmt.Sprintf("--drivername=%s", types.LonghornDriverName),
+		"--manager-url=" + managerURL,
+	}
+	if volumeGroupSnapshotEnabled {
+		pluginArgs = append(pluginArgs, "--volume-group-snapshot-enabled")
+	}
 
 	daemonSet := &appsv1.DaemonSet{
 		ObjectMeta: metav1.ObjectMeta{
@@ -445,15 +486,7 @@ func NewPluginDeployment(namespace, serviceAccount, nodeDriverRegistrarImage, li
 									},
 								},
 							},
-							Args: []string{
-								"longhorn-manager",
-								"-d",
-								"csi",
-								"--nodeid=$(NODE_ID)",
-								"--endpoint=$(CSI_ENDPOINT)",
-								fmt.Sprintf("--drivername=%s", types.LonghornDriverName),
-								"--manager-url=" + managerURL,
-							},
+							Args: pluginArgs,
 							Env: appendTimezoneEnv([]corev1.EnvVar{
 								{
 									Name: "NODE_ID",
@@ -627,7 +660,7 @@ func NewPluginDeployment(namespace, serviceAccount, nodeDriverRegistrarImage, li
 
 func (p *PluginDeployment) Deploy(kubeClient *clientset.Clientset) error {
 	return deploy(kubeClient, p.daemonSet, "daemon set",
-		daemonSetCreateFunc, daemonSetDeleteFunc, daemonSetGetFunc)
+		daemonSetCreateFunc, daemonSetDeleteFunc, daemonSetGetFunc, nil)
 }
 
 func (p *PluginDeployment) Cleanup(kubeClient *clientset.Clientset) {
@@ -658,7 +691,7 @@ func NewCSIDriverObject(storageCapacityEnabled bool) *DriverObjectDeployment {
 
 func (d *DriverObjectDeployment) Deploy(kubeClient *clientset.Clientset) error {
 	return deploy(kubeClient, d.obj, "CSI Driver",
-		csiDriverObjectCreateFunc, csiDriverObjectDeleteFunc, csiDriverObjectGetFunc)
+		csiDriverObjectCreateFunc, csiDriverObjectDeleteFunc, csiDriverObjectGetFunc, nil)
 }
 
 func (d *DriverObjectDeployment) Cleanup(kubeClient *clientset.Clientset) {

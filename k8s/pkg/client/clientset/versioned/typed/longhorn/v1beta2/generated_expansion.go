@@ -40,6 +40,10 @@ type EngineImageExpansion interface{}
 
 type InstanceManagerExpansion interface{}
 
+type InstanceManagerUpgradeExpansion interface{}
+
+type InstanceManagerUpgradeControlExpansion interface{}
+
 type NodeExpansion interface{}
 
 type OrphanExpansion interface{}
@@ -50,9 +54,15 @@ type ReplicaExpansion interface{}
 
 type SettingExpansion interface{}
 
+type ShardExpansion interface{}
+
+type ShardGroupExpansion interface{}
+
 type ShareManagerExpansion interface{}
 
 type SnapshotExpansion interface{}
+
+type SnapshotGroupExpansion interface{}
 
 type SupportBundleExpansion interface{}
 

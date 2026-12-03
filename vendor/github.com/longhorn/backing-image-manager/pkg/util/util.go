@@ -23,7 +23,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/longhorn/go-common-libs/backingimage"
-
 )
 
 func PrintJSON(obj interface{}) error {

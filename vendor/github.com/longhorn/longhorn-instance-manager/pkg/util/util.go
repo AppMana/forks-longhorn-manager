@@ -2,12 +2,15 @@ package util
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +18,9 @@ import (
 	"github.com/cockroachdb/errors"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	"k8s.io/mount-utils"
 
@@ -22,10 +28,33 @@ import (
 )
 
 const (
-	DefaulCmdTimeout = time.Minute // one minute by default
-
-	GRPCHealthProbe = "/usr/local/bin/grpc_health_probe"
+	DefaulCmdTimeout              = time.Minute // one minute by default
+	containerSandboxMountPointEnv = "CONTAINER_SANDBOX_MOUNT_POINT"
 )
+
+// ResolveContainerMountPath returns the path at which a process can consume a
+// Kubernetes volume mount. Windows HostProcess containers on containerd 1.6
+// expose mounts beneath CONTAINER_SANDBOX_MOUNT_POINT only. Newer releases
+// retain this layout in addition to their direct bind mounts.
+func ResolveContainerMountPath(path string) string {
+	if runtime.GOOS != "windows" {
+		return path
+	}
+
+	sandbox := os.Getenv(containerSandboxMountPointEnv)
+	if sandbox == "" {
+		return path
+	}
+
+	cleanPath := filepath.Clean(path)
+	if relative, err := filepath.Rel(sandbox, cleanPath); err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return cleanPath
+	}
+
+	cleanPath = strings.TrimPrefix(cleanPath, filepath.VolumeName(cleanPath))
+	cleanPath = strings.TrimLeft(cleanPath, `/\`)
+	return filepath.Join(sandbox, cleanPath)
+}
 
 func Execute(binary string, args ...string) (string, error) {
 	return ExecuteWithTimeout(DefaulCmdTimeout, binary, args...)
@@ -93,10 +122,19 @@ func RemoveFile(file string) error {
 }
 
 func GRPCServiceReadinessProbe(address string) bool {
-	if _, err := Execute(GRPCHealthProbe, "-addr", address); err != nil {
+	// Keep the readiness check in-process so every supported host OS gets the
+	// same behavior. In particular, Windows HostProcess images do not contain
+	// the Linux /usr/local/bin/grpc_health_probe helper.
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
 		return false
 	}
-	return true
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	response, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
+	return err == nil && response.GetStatus() == healthpb.HealthCheckResponse_SERVING
 }
 
 func Now() string {
