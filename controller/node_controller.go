@@ -1151,6 +1151,19 @@ func (nc *NodeController) isSystemManagedComponentsNodeSelectorMatching(nodeName
 	if err != nil {
 		return false, err
 	}
+	if isWindowsKubernetesNode(kubeNode) && nodeSelector[corev1.LabelOSStable] == "linux" {
+		effectiveSelector := make(map[string]string, len(nodeSelector))
+		for key, value := range nodeSelector {
+			if key == corev1.LabelOSStable {
+				continue
+			}
+			effectiveSelector[key] = value
+		}
+		if len(effectiveSelector) == 0 {
+			return true, nil
+		}
+		return labels.SelectorFromSet(effectiveSelector).Matches(labels.Set(kubeNode.Labels)), nil
+	}
 	return labels.SelectorFromSet(nodeSelector).Matches(labels.Set(kubeNode.Labels)), nil
 }
 
@@ -1176,7 +1189,7 @@ func (nc *NodeController) syncInstanceManagers(node *longhorn.Node) error {
 
 	imTypeDataEngines := nc.getImTypeDataEngines(node)
 	kubeNode, err := nc.ds.GetKubernetesNodeRO(node.Name)
-	if err != nil {
+	if err != nil && !datastore.ErrorIsNotFound(err) {
 		return errors.Wrapf(err, "failed to get kubernetes node %v before syncing instance managers", node.Name)
 	}
 	if isWindowsKubernetesNode(kubeNode) {

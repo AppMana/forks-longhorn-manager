@@ -38,6 +38,11 @@ const (
 
 func getCommonDeployment(commonName, namespace, serviceAccount, image, rootDir string, args []string, replicaCount int32, podAntiAffinityPreset string,
 	tolerations []corev1.Toleration, tolerationsString, priorityClass, registrySecret string, imagePullPolicy corev1.PullPolicy, nodeSelector map[string]string, ports []corev1.ContainerPort, resources *corev1.ResourceRequirements) *appsv1.Deployment {
+	linuxNodeSelector := make(map[string]string, len(nodeSelector)+1)
+	for key, value := range nodeSelector {
+		linuxNodeSelector[key] = value
+	}
+	linuxNodeSelector[corev1.LabelOSStable] = "linux"
 
 	deploymentLabels := types.GetBaseLabelsForSystemManagedComponent()
 	deploymentLabels["app"] = commonName
@@ -107,7 +112,7 @@ func getCommonDeployment(commonName, namespace, serviceAccount, image, rootDir s
 				Spec: corev1.PodSpec{
 					ServiceAccountName: serviceAccount,
 					Tolerations:        tolerations,
-					NodeSelector:       nodeSelector,
+					NodeSelector:       linuxNodeSelector,
 					PriorityClassName:  priorityClass,
 					Affinity: &corev1.Affinity{
 						PodAntiAffinity: getAffinity(podAntiAffinityPreset, commonName),

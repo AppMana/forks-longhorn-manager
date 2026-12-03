@@ -12,6 +12,11 @@ import (
 	"time"
 )
 
+const (
+	envWindowsFirewallRemoteAddresses = "LONGHORN_WINDOWS_FIREWALL_REMOTE_ADDRESSES"
+	windowsFirewallRuleName           = "LonghornWindowsV1Inbound"
+)
+
 func platformEnvironmentCheck() error {
 	// Windows client editions are intentionally excluded. Server editions ship
 	// the supported iSCSI initiator service used by the Windows V1 frontend.
@@ -22,7 +27,101 @@ func platformEnvironmentCheck() error {
 	if err != nil {
 		return fmt.Errorf("Windows Server MSiSCSI environment check failed: %w: %s", err, strings.TrimSpace(string(output)))
 	}
+	if err := ensureWindowsFirewallRules(os.Getenv(envWindowsFirewallRemoteAddresses)); err != nil {
+		return err
+	}
 	return configureWindowsKubernetesServiceEndpoint()
+}
+
+func parseWindowsFirewallRemoteAddresses(raw string) (enabled bool, remove bool, remotes []string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false, false, nil, nil
+	}
+	switch strings.ToLower(trimmed) {
+	case "false", "off", "none", "disabled":
+		return false, true, nil, nil
+	}
+	seen := map[string]struct{}{}
+	for _, token := range strings.Split(trimmed, ",") {
+		candidate := strings.TrimSpace(token)
+		if candidate == "" {
+			continue
+		}
+		normalized := candidate
+		if strings.EqualFold(candidate, "localsubnet") {
+			normalized = "LocalSubnet"
+		} else if ip := net.ParseIP(candidate); ip != nil {
+			normalized = ip.String()
+		} else if _, cidr, parseErr := net.ParseCIDR(candidate); parseErr == nil {
+			normalized = cidr.String()
+		} else {
+			return false, false, nil, fmt.Errorf("invalid %s entry %q: must be LocalSubnet, IP, or CIDR", envWindowsFirewallRemoteAddresses, candidate)
+		}
+		key := strings.ToLower(normalized)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		remotes = append(remotes, normalized)
+	}
+	if len(remotes) == 0 {
+		return false, false, nil, nil
+	}
+	return true, false, remotes, nil
+}
+
+func buildWindowsFirewallScript(enabled, remove bool, remotes []string) string {
+	if remove {
+		return fmt.Sprintf(
+			`$ErrorActionPreference='Stop'; `+
+				`$existing=Get-NetFirewallRule -Name '%s' -ErrorAction SilentlyContinue; `+
+				`if ($null -ne $existing) { $existing | Remove-NetFirewallRule -ErrorAction Stop | Out-Null }; `+
+				`exit 0`,
+			windowsFirewallRuleName,
+		)
+	}
+	if !enabled || len(remotes) == 0 {
+		return ""
+	}
+	quotedRemotes := make([]string, 0, len(remotes))
+	for _, r := range remotes {
+		quotedRemotes = append(quotedRemotes, "'"+r+"'")
+	}
+	ports := `'3260','8500-8501','9500-9503','10000-20000'`
+	remoteArray := "@(" + strings.Join(quotedRemotes, ",") + ")"
+	return fmt.Sprintf(
+		`$ErrorActionPreference='Stop'; `+
+			`$ruleName='%s'; `+
+			`$ports=@(%s); `+
+			`$remotes=%s; `+
+			`$existing=Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue; `+
+			`if ($null -eq $existing) { `+
+			`  New-NetFirewallRule -Name $ruleName -DisplayName 'Longhorn Windows V1 Inbound' -Direction Inbound -Action Allow -Enabled True -Profile Any -Protocol TCP -LocalPort $ports -RemoteAddress $remotes | Out-Null `+
+			`} else { `+
+			`  Set-NetFirewallRule -Name $ruleName -Direction Inbound -Action Allow -Enabled True -Profile Any -Protocol TCP -LocalPort $ports -RemoteAddress $remotes | Out-Null `+
+			`}; `+
+			`exit 0`,
+		windowsFirewallRuleName,
+		ports,
+		remoteArray,
+	)
+}
+
+func ensureWindowsFirewallRules(raw string) error {
+	enabled, remove, remotes, err := parseWindowsFirewallRemoteAddresses(raw)
+	if err != nil {
+		return err
+	}
+	script := buildWindowsFirewallScript(enabled, remove, remotes)
+	if script == "" {
+		return nil
+	}
+	output, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("Windows Firewall reconciliation (%s) failed: %w: %s", windowsFirewallRuleName, err, strings.TrimSpace(string(output)))
+	}
+	return nil
 }
 
 func platformStartsWebhooks() bool {
@@ -93,6 +192,7 @@ func discoverWindowsKubeletKubeconfigPaths() []string {
 	// cannot be queried. Forward slashes avoid YAML and PowerShell escaping.
 	paths = append(paths,
 		`C:/var/lib/kubelet/kubeconfig`,
+		`C:/var/lib/k0s/kubelet.conf`,
 		`C:/etc/kubernetes/kubelet.conf`,
 		`C:/var/lib/rancher/rke2/agent/kubelet.kubeconfig`,
 	)

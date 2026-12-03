@@ -22,3 +22,31 @@ func TestDiscoverWindowsKubeletKubeconfigPathsPrefersOverride(t *testing.T) {
 		seen[key] = struct{}{}
 	}
 }
+
+func TestParseWindowsFirewallRemoteAddresses(t *testing.T) {
+	enabled, remove, remotes, err := parseWindowsFirewallRemoteAddresses("localsubnet, 192.0.2.0/24, 10.244.0.0/16, LocalSubnet")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !enabled || remove || len(remotes) != 3 || remotes[0] != "LocalSubnet" || remotes[1] != "192.0.2.0/24" || remotes[2] != "10.244.0.0/16" {
+		t.Fatalf("got enabled=%v remove=%v remotes=%v", enabled, remove, remotes)
+	}
+	script := buildWindowsFirewallScript(enabled, remove, remotes)
+	for _, needle := range []string{"LonghornWindowsV1Inbound", "3260", "8500-8501", "9500-9503", "10000-20000", "'LocalSubnet','192.0.2.0/24','10.244.0.0/16'"} {
+		if !strings.Contains(script, needle) {
+			t.Fatalf("script %q missing %q", script, needle)
+		}
+	}
+
+	enabled, remove, remotes, err = parseWindowsFirewallRemoteAddresses("disabled")
+	if err != nil || enabled || !remove || len(remotes) != 0 {
+		t.Fatalf("expected disabled to trigger removal: enabled=%v remove=%v remotes=%v err=%v", enabled, remove, remotes, err)
+	}
+	removeScript := buildWindowsFirewallScript(enabled, remove, remotes)
+	if !strings.Contains(removeScript, "Get-NetFirewallRule") || !strings.HasSuffix(removeScript, "exit 0") {
+		t.Fatalf("expected idempotent remove script ending in exit 0, got %q", removeScript)
+	}
+	if _, _, _, err := parseWindowsFirewallRemoteAddresses("192.0.2.0/24; Remove-Item C:/"); err == nil {
+		t.Fatal("expected invalid firewall address input to be rejected")
+	}
+}

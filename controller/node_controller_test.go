@@ -2113,6 +2113,29 @@ func (s *NodeControllerSuite) TestSyncInstanceManagersKeepsRunningInstanceWhenSy
 	c.Assert(names, DeepEquals, map[string]bool{defaultInstanceManagerName: true})
 }
 
+func (s *NodeControllerSuite) TestSyncInstanceManagersWindowsNodePreservesV1WhenLinuxOSSelectorConfigured(c *C) {
+	defaultInstanceManagerName, err := types.GetInstanceManagerName(longhorn.InstanceManagerTypeAllInOne, TestNode1, TestInstanceManagerImage, string(longhorn.DataEngineTypeV1))
+	c.Assert(err, IsNil)
+
+	names := s.syncInstanceManagersNodeSelectorCase(
+		c,
+		"kubernetes.io/os:linux",
+		map[string]string{corev1.LabelOSStable: "windows"},
+		map[string]*longhorn.InstanceManager{},
+	)
+	c.Assert(names, DeepEquals, map[string]bool{defaultInstanceManagerName: true})
+}
+
+func (s *NodeControllerSuite) TestSyncInstanceManagersWindowsNodeRespectsNonOSPlacementSelector(c *C) {
+	excluded := s.syncInstanceManagersNodeSelectorCase(
+		c,
+		"kubernetes.io/os:linux;lh-12834-node-selector:selected",
+		map[string]string{corev1.LabelOSStable: "windows", "lh-12834-node-selector": "excluded"},
+		map[string]*longhorn.InstanceManager{},
+	)
+	c.Assert(excluded, HasLen, 0)
+}
+
 func (s *NodeControllerSuite) TestKubeNodeNFSCapabilityCondition(c *C) {
 	var err error
 

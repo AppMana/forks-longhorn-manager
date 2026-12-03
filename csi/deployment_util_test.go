@@ -542,3 +542,17 @@ func TestDeployUpdatesOnReplicaCountChange(t *testing.T) {
 		t.Error("expected createFunc NOT to be called, but it was")
 	}
 }
+
+func TestGetCommonDeploymentPinsLinuxOS(t *testing.T) {
+	callerSelector := map[string]string{"storage": "true"}
+	dep := getCommonDeployment("csi-attacher", "longhorn-system", "sa", "attacher:v1", "/var/lib/kubelet", nil, 1, CSIPodAntiAffinityPresetSoft, nil, "[]", "", "", corev1.PullIfNotPresent, callerSelector, nil, nil)
+	if got := dep.Spec.Template.Spec.NodeSelector[corev1.LabelOSStable]; got != "linux" {
+		t.Fatalf("expected csi sidecar %s=%q, got %q", corev1.LabelOSStable, "linux", got)
+	}
+	if got := dep.Spec.Template.Spec.NodeSelector["storage"]; got != "true" {
+		t.Fatalf("expected csi sidecar storage=true, got %q", got)
+	}
+	if _, mutated := callerSelector[corev1.LabelOSStable]; mutated {
+		t.Fatal("getCommonDeployment mutated caller nodeSelector map")
+	}
+}

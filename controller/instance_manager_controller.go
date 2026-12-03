@@ -2460,6 +2460,9 @@ func (imc *InstanceManagerController) createInstanceManagerPodSpec(im *longhorn.
 }
 
 func isWindowsKubernetesNode(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
 	operatingSystem := node.Status.NodeInfo.OperatingSystem
 	if value := node.Labels[corev1.LabelOSStable]; value != "" {
 		operatingSystem = value

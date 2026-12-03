@@ -157,7 +157,13 @@ func getProcCmdline(kubeClient *clientset.Clientset, managerImage, serviceAccoun
 	return procArg, nil
 }
 
-func deployDetectionPod(kubeClient *clientset.Clientset, namespace, managerImage, serviceAccountName, name, script string, tolerations []corev1.Toleration, priorityClass, registrySecret string, nodeSelector map[string]string) error {
+func buildDetectionPodSpec(name, serviceAccountName, managerImage, script string, tolerations []corev1.Toleration, priorityClass, registrySecret string, nodeSelector map[string]string) *corev1.Pod {
+	linuxNodeSelector := make(map[string]string, len(nodeSelector)+1)
+	for key, value := range nodeSelector {
+		linuxNodeSelector[key] = value
+	}
+	linuxNodeSelector[corev1.LabelOSStable] = "linux"
+
 	privileged := true
 	detectionPodSpec := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -166,7 +172,7 @@ func deployDetectionPod(kubeClient *clientset.Clientset, namespace, managerImage
 		Spec: corev1.PodSpec{
 			ServiceAccountName: serviceAccountName,
 			Tolerations:        tolerations,
-			NodeSelector:       nodeSelector,
+			NodeSelector:       linuxNodeSelector,
 			Containers: []corev1.Container{
 				{
 					Name:    name,
@@ -195,6 +201,11 @@ func deployDetectionPod(kubeClient *clientset.Clientset, namespace, managerImage
 		}
 	}
 
+	return detectionPodSpec
+}
+
+func deployDetectionPod(kubeClient *clientset.Clientset, namespace, managerImage, serviceAccountName, name, script string, tolerations []corev1.Toleration, priorityClass, registrySecret string, nodeSelector map[string]string) error {
+	detectionPodSpec := buildDetectionPodSpec(name, serviceAccountName, managerImage, script, tolerations, priorityClass, registrySecret, nodeSelector)
 	_, err := kubeClient.CoreV1().Pods(namespace).Create(context.TODO(), detectionPodSpec, metav1.CreateOptions{})
 
 	return err
