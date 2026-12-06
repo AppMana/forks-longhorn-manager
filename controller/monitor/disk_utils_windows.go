@@ -11,6 +11,7 @@ import (
 
 	lhns "github.com/longhorn/go-common-libs/ns"
 	lhtypes "github.com/longhorn/go-common-libs/types"
+	"github.com/longhorn/sparse-tools/sparse"
 
 	"github.com/longhorn/longhorn-manager/datastore"
 	"github.com/longhorn/longhorn-manager/engineapi"
@@ -44,6 +45,9 @@ func getDiskConfig(diskType longhorn.DiskType, _ string, diskPath string, _ long
 	if err := json.Unmarshal([]byte(output), cfg); err != nil {
 		return nil, errors.Wrapf(err, "failed to unmarshal host %v content: %v", diskCfgFilePath, output)
 	}
+	if err := sparse.CheckExactAllocation(diskPath); err != nil {
+		return nil, err
+	}
 	cfg.State = diskStateReady
 	return cfg, nil
 }
@@ -67,6 +71,11 @@ func generateDiskConfig(diskType longhorn.DiskType, diskName, _ string, diskPath
 	}
 	if _, err := lhns.CreateDirectory(diskPath, time.Now()); err != nil {
 		return nil, errors.Wrap(err, "failed to create Windows disk directory")
+	}
+	// Replicas map every 4 KiB block to the snapshot layer holding it from
+	// the layers' allocated ranges, so the disk must report them exactly.
+	if err := sparse.CheckExactAllocation(diskPath); err != nil {
+		return nil, err
 	}
 	diskCfgFilePath := filepath.Join(diskPath, util.DiskConfigFile)
 	if _, err := lhns.GetFileInfo(diskCfgFilePath); err == nil {
