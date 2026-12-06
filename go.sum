@@ -13,10 +13,16 @@ github.com/AppMana/forks-longhorn-backing-image-manager v0.0.0-20261203171145-a4
 github.com/AppMana/forks-longhorn-backing-image-manager v0.0.0-20261203171145-a4ac2562a79b/go.mod h1:CBf6p9nla1AWc8nkloNnFkw7lc88c9lbAm5NUbKr61Y=
 github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261203164551-b08454886f58 h1:uvJk9jU1o637RVysLAiLpkBDm5qVu+SmOgb84oGHCE4=
 github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261203164551-b08454886f58/go.mod h1:6l7dI/bmkcwfzKL++WaGFKrWnWrfgP/bq6LG0fjMKpk=
+github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261206160833-901c65a9859d h1:1IKQjksWDL3HHeKWcN3/2mQcvMfA1MlSL4ShxVK0S0A=
+github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261206160833-901c65a9859d/go.mod h1:LOmKwTglLG01jzIUPYewnHXTWTv+0gFdieoQuYHgIsY=
 github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261203165042-b38d8063310e h1:1YNvMCLFFLa0eAfvalNzRFMaBb0Go5VE3Ybb01hK0fM=
 github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261203165042-b38d8063310e/go.mod h1:/Efd5n6lsNaeW648KMBblxwTA/4lDEOTjcEOm5xKVEA=
+github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261206160926-36e577f0a0ef h1:TmgHG5+ryLM1Baf/ZqNM1lPiqVFzJZkDUTsFWHRJpFA=
+github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261206160926-36e577f0a0ef/go.mod h1:DLnPUkvbpBiCfSUKIyNFrDZhvMSCjrF9meyD8gEtqPM=
 github.com/AppMana/forks-longhorn-spdk-engine v1.13.0-dev-20260712.0.20261203163902-1d2db937ff28 h1:VJAmTR9kO2fs2du3fjFe/PKT/I7ockU9nGA3/ePSVtI=
 github.com/AppMana/forks-longhorn-spdk-engine v1.13.0-dev-20260712.0.20261203163902-1d2db937ff28/go.mod h1:YUwG0VAu0ESrdxnmZAOY1fht2q4JhxpDqxSBJpxbt8c=
+github.com/AppMana/forks-sparse-tools v0.0.0-20261206154435-f65388e6b7d3 h1:dq/Zlv+7P7ZcLjAWYK3w5TdhrhxW57KQgfygZbSYiuU=
+github.com/AppMana/forks-sparse-tools v0.0.0-20261206154435-f65388e6b7d3/go.mod h1:CXt1mIfHMD5mNqX0lYX6Wq01qdAV8zZxQOwxQIkEyBQ=
 github.com/Azure/go-ansiterm v0.0.0-20230124172434-306776ec8161 h1:L/gRVlceqvL25UVaW/CKtUDjefjrs0SPonmDGUVOYP0=
 github.com/Azure/go-ansiterm v0.0.0-20230124172434-306776ec8161/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
