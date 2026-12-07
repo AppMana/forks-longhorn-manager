@@ -238,13 +238,13 @@ replace github.com/longhorn/go-common-libs => github.com/AppMana/forks-go-common
 
 replace github.com/longhorn/go-iscsi-helper => github.com/AppMana/forks-go-iscsi-helper v0.0.0-20261203164250-621694fb0aad
 
-replace github.com/longhorn/longhorn-engine => github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261206181640-d640025d3f5d
+replace github.com/longhorn/longhorn-engine => github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261207164722-5ca7b18c02af
 
 replace github.com/longhorn/longhorn-instance-manager => github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261206181735-e65acf94d50b
 
 replace github.com/longhorn/longhorn-spdk-engine => github.com/AppMana/forks-longhorn-spdk-engine v1.13.0-dev-20260712.0.20261203163902-1d2db937ff28
 
-replace github.com/longhorn/sparse-tools => github.com/AppMana/forks-sparse-tools v0.0.0-20261206180730-2b4521ac8fc9
+replace github.com/longhorn/sparse-tools => github.com/AppMana/forks-sparse-tools v0.0.0-20261207164649-0ca1d566c91e
 
 replace github.com/kubernetes-csi/csi-proxy/client => github.com/AppMana/forks-csi-proxy/client v1.1.3-0.20260718050850-b92f38c9847d
 
