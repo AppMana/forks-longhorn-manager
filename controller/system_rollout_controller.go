@@ -1,12 +1,14 @@
 package controller
 
 import (
+	"archive/zip"
 	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -727,9 +729,7 @@ func (c *SystemRolloutController) Download(log logrus.FieldLogger) error {
 }
 
 func (c *SystemRolloutController) Unpack(log logrus.FieldLogger) error {
-	cmd := exec.Command("unzip", c.downloadPath)
-	cmd.Dir = filepath.Dir(c.downloadPath)
-	if err := cmd.Run(); err != nil {
+	if err := unpackSystemBackup(c.downloadPath); err != nil {
 		return errors.Wrapf(err, "failed to unzip %v", c.downloadPath)
 	}
 
@@ -2144,4 +2144,54 @@ func tagLonghornLastSystemRestoreBackupAnnotation(lastRolloutBackup string, obj 
 
 func getSystemRolloutName(systemRestoreName string) string {
 	return SystemRolloutNamePrefix + systemRestoreName
+}
+
+// unpackSystemBackup extracts the system backup archive archivePath into the
+// directory that holds it, as unzip run there does, without an unzip binary.
+// An entry that would land outside that directory fails the unpack.
+func unpackSystemBackup(archivePath string) error {
+	r, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	root := filepath.Dir(archivePath)
+	for _, f := range r.File {
+		target := filepath.Join(root, filepath.FromSlash(f.Name))
+		if rel, err := filepath.Rel(root, target); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return fmt.Errorf("system backup archive %v entry %q is outside %v", archivePath, f.Name, root)
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := extractSystemBackupEntry(f, target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func extractSystemBackupEntry(f *zip.File, target string) (err error) {
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return err
+	}
+	in, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := out.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	_, err = io.Copy(out, in)
+	return err
 }

@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"archive/zip"
 	"context"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"time"
@@ -727,9 +729,7 @@ func (c *SystemBackupController) GenerateSystemBackup(systemBackup *longhorn.Sys
 		return
 	}
 
-	cmd := exec.Command("zip", "-r", filepath.Base(archievePath), systemBackup.Name)
-	cmd.Dir = filepath.Dir(tempDir)
-	err = cmd.Run()
+	err = archiveSystemBackup(tempDir, archievePath)
 	if err != nil {
 		errMessage = fmt.Sprint(errors.Wrap(err, SystemBackupErrArchive))
 		return
@@ -1520,4 +1520,63 @@ func cleanupLocalSystemBackupFiles(archievePath, tempDir string, log logrus.Fiel
 	if err := os.RemoveAll(tempDir); err != nil && !os.IsNotExist(err) {
 		log.WithError(err).Warn(SystemBackupErrRemoveAll)
 	}
+}
+
+// archiveSystemBackup writes the system backup directory dir to archivePath,
+// a zip archive whose entries are named from dir's base name down with "/"
+// separators, as zip -r run beside dir names them. It needs no zip binary, so
+// a longhorn-manager on Windows can archive the system backups it owns.
+func archiveSystemBackup(dir, archivePath string) (err error) {
+	out, err := os.Create(archivePath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := out.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	w := zip.NewWriter(out)
+	parent := filepath.Dir(dir)
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(parent, p)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		header, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			header.Name = name + "/"
+			_, err = w.CreateHeader(header)
+			return err
+		}
+		header.Name = name
+		header.Method = zip.Deflate
+		entry, err := w.CreateHeader(header)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = io.Copy(entry, f)
+		return err
+	})
+	if err != nil {
+		_ = w.Close()
+		return err
+	}
+	return w.Close()
 }
