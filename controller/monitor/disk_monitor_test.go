@@ -12,8 +12,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 
-	spdkdisk "github.com/longhorn/longhorn-spdk-engine/pkg/spdk"
-
 	"github.com/longhorn/longhorn-manager/datastore"
 	"github.com/longhorn/longhorn-manager/util"
 
@@ -103,7 +101,7 @@ func TestCollectDiskDataRetriesFailedBlockDisk(t *testing.T) {
 		func(diskType longhorn.DiskType, diskName, diskPath string, diskDriver longhorn.DiskDriver, client *DiskServiceClient) (*util.DiskConfig, error) {
 			return &util.DiskConfig{
 				DiskName: diskName,
-				State:    string(spdkdisk.DiskStateError),
+				State:    fakeDiskStateError,
 				Message:  failureMessage,
 			}, nil
 		},
@@ -111,7 +109,7 @@ func TestCollectDiskDataRetriesFailedBlockDisk(t *testing.T) {
 			generateCalls++
 			generatedUUID, generatedDriver = diskUUID, diskDriver
 			// The disk service only reports the state when a creation is started.
-			return &util.DiskConfig{State: string(spdkdisk.DiskStateCreating)}, nil
+			return &util.DiskConfig{State: fakeDiskStateCreating}, nil
 		},
 	)
 
@@ -146,13 +144,13 @@ func TestCollectDiskDataKeepsReportingFailureAcrossCollections(t *testing.T) {
 		func(diskType longhorn.DiskType, diskName, diskPath string, diskDriver longhorn.DiskDriver, client *DiskServiceClient) (*util.DiskConfig, error) {
 			return &util.DiskConfig{
 				DiskName: diskName,
-				State:    string(spdkdisk.DiskStateError),
+				State:    fakeDiskStateError,
 				Message:  failureMessage,
 			}, nil
 		},
 		func(diskType longhorn.DiskType, diskName, diskUUID, diskPath, diskDriver string, client *DiskServiceClient, ds *datastore.DataStore) (*util.DiskConfig, error) {
 			generateCalls++
-			return &util.DiskConfig{State: string(spdkdisk.DiskStateCreating)}, nil
+			return &util.DiskConfig{State: fakeDiskStateCreating}, nil
 		},
 	)
 
@@ -181,12 +179,12 @@ func TestCollectDiskDataDoesNotRetryReadyBlockDisk(t *testing.T) {
 				DiskName:   diskName,
 				DiskUUID:   testBlockDiskUUID,
 				DiskDriver: longhorn.DiskDriverNvme,
-				State:      string(spdkdisk.DiskStateReady),
+				State:      fakeDiskStateReady,
 			}, nil
 		},
 		func(diskType longhorn.DiskType, diskName, diskUUID, diskPath, diskDriver string, client *DiskServiceClient, ds *datastore.DataStore) (*util.DiskConfig, error) {
 			generateCalls++
-			return &util.DiskConfig{State: string(spdkdisk.DiskStateCreating)}, nil
+			return &util.DiskConfig{State: fakeDiskStateCreating}, nil
 		},
 	)
 
@@ -210,11 +208,11 @@ func TestCollectDiskDataToleratesNilDiskStatus(t *testing.T) {
 				DiskName:   diskName,
 				DiskUUID:   testBlockDiskUUID,
 				DiskDriver: longhorn.DiskDriverNvme,
-				State:      string(spdkdisk.DiskStateReady),
+				State:      fakeDiskStateReady,
 			}, nil
 		},
 		func(diskType longhorn.DiskType, diskName, diskUUID, diskPath, diskDriver string, client *DiskServiceClient, ds *datastore.DataStore) (*util.DiskConfig, error) {
-			return &util.DiskConfig{State: string(spdkdisk.DiskStateCreating)}, nil
+			return &util.DiskConfig{State: fakeDiskStateCreating}, nil
 		},
 	)
 
