@@ -64,14 +64,18 @@ const (
 	ValueFloatRangeMinimum = "minimum"
 	ValueFloatRangeMaximum = "maximum"
 
-	// SpdkDefaultIobufLargePoolSize is SPDK's built-in default large_pool_count. A
-	// data-engine-iobuf-large-pool-size value not greater than this is a no-op (SPDK
-	// keeps its default), so only a larger value is passed through to override it.
-	SpdkDefaultIobufLargePoolSize = 1024
+	// DefaultIobufLargePoolSize is Longhorn's default data-engine-iobuf-large-pool-size.
+	// BuiltinIobufLargePoolSize is SPDK's built-in default large_pool_count; a
+	// value not greater than it is a no-op (SPDK keeps its default), so only a larger
+	// value is passed through to override it.
+	DefaultIobufLargePoolSize = 6144
+	BuiltinIobufLargePoolSize = 1024
 
-	// SpdkDefaultIobufSmallPoolSize is SPDK's built-in default small_pool_count. A
-	// data-engine-iobuf-small-pool-size value not greater than this is a no-op.
-	SpdkDefaultIobufSmallPoolSize = 8192
+	// DefaultIobufSmallPoolSize is Longhorn's default data-engine-iobuf-small-pool-size.
+	// BuiltinIobufSmallPoolSize is SPDK's built-in default small_pool_count; a
+	// value not greater than it is a no-op.
+	DefaultIobufSmallPoolSize = 8192
+	BuiltinIobufSmallPoolSize = 8192
 )
 
 type SettingName string
@@ -1273,7 +1277,8 @@ var (
 		DisplayName: "Concurrent Automatic Engine Upgrade Per Node Limit",
 		Description: "This setting controls how Longhorn automatically upgrades volumes' engines after upgrading Longhorn manager. " +
 			"The value of this setting specifies the maximum number of engines per node that are allowed to upgrade to the default engine image at the same time. " +
-			"If the value is 0, Longhorn will not automatically upgrade volumes' engines to default version.",
+			"If the value is 0, Longhorn will not automatically upgrade volumes' engines to default version. " +
+			"This setting applies only to the V1 Data Engine. V2 Data Engine volumes are upgraded per node through the instance manager upgrade.",
 		Category:           SettingCategoryGeneral,
 		Type:               SettingTypeInt,
 		Required:           true,
@@ -1901,18 +1906,18 @@ var (
 	SettingDefinitionDataEngineIobufLargePoolSize = SettingDefinition{
 		DisplayName: "Data Engine iobuf Large Pool Size",
 		Description: "Applies only to the V2 Data Engine. Sets the SPDK iobuf large buffer pool size (`large_pool_count`) on the Instance Manager's SPDK target. The Instance Manager passes the value to spdk_tgt at startup through a generated JSON configuration file (`--json`); the iobuf pool can only be sized at startup, not changed at runtime. \n\n" +
-			"  - `1024` (default): SPDK's built-in default `large_pool_count`; behavior is unchanged. \n\n" +
-			"  - A larger value relieves NVMe-oF TCP large-buffer exhaustion (the `large_pool` `retry` / `NEED_BUFFER` stalls) under heavy mixed read/write workloads whose I/O size exceeds the iobuf small buffer size (8 KiB), e.g. 16 KiB database pages. Values not greater than 1024 keep the SPDK default. \n\n" +
-			"  - Larger values consume more hugepage memory: each large buffer is 132 KiB, so the large pool uses `large_pool_count x 132 KiB` (1024 -> 132 MiB, 4096 -> 528 MiB, 16384 -> ~2 GiB). This comes out of the SPDK target's fixed `Data Engine Memory Size` budget, so raise that setting accordingly or fewer volumes will fit per node. \n\n" +
+			"  - `6144` (default): allocates 792 MiB (`6144 x 132 KiB`) from the default `2048` MiB `Data Engine Memory Size` budget, relieving NVMe-oF TCP large-buffer exhaustion (`large_pool` `retry` / `NEED_BUFFER` stalls) on 1-NUMA and 2-NUMA nodes under heavy workloads (> 8 KiB I/O) and concurrent replica rebuilds. \n\n" +
+			"  - `1024` (minimum): SPDK's built-in default `large_pool_count` (132 MiB). \n\n" +
+			"  - Each large buffer consumes 132 KiB (`1024` -> 132 MiB, `4096` -> 528 MiB, `6144` -> 792 MiB, `16384` -> ~2 GiB) from `Data Engine Memory Size`. Because SPDK allocates `large_pool` as one contiguous block within a single NUMA node while Linux divides system-wide huge pages evenly across NUMA nodes, hosts with 4 or more NUMA nodes (for example, `2048` MiB split into `512` MiB per NUMA node) or a reduced `Data Engine Memory Size` must either increase `Data Engine Memory Size` and host huge pages or lower this setting toward `1024` so `spdk_tgt` can start. \n\n" +
 			"  - Changing this setting recreates Instance Manager pods that have no running instances, so the new pool size takes effect.",
 		Category:           SettingCategoryDangerZone,
 		Type:               SettingTypeInt,
 		Required:           true,
 		ReadOnly:           false,
 		DataEngineSpecific: true,
-		Default:            fmt.Sprintf("{%q:\"%v\"}", longhorn.DataEngineTypeV2, SpdkDefaultIobufLargePoolSize),
+		Default:            fmt.Sprintf("{%q:\"%v\"}", longhorn.DataEngineTypeV2, DefaultIobufLargePoolSize),
 		ValueIntRange: map[string]int{
-			ValueIntRangeMinimum: SpdkDefaultIobufLargePoolSize,
+			ValueIntRangeMinimum: BuiltinIobufLargePoolSize,
 		},
 	}
 
@@ -1928,9 +1933,9 @@ var (
 		Required:           true,
 		ReadOnly:           false,
 		DataEngineSpecific: true,
-		Default:            fmt.Sprintf("{%q:\"%v\"}", longhorn.DataEngineTypeV2, SpdkDefaultIobufSmallPoolSize),
+		Default:            fmt.Sprintf("{%q:\"%v\"}", longhorn.DataEngineTypeV2, DefaultIobufSmallPoolSize),
 		ValueIntRange: map[string]int{
-			ValueIntRangeMinimum: SpdkDefaultIobufSmallPoolSize,
+			ValueIntRangeMinimum: BuiltinIobufSmallPoolSize,
 		},
 	}
 
@@ -1941,9 +1946,10 @@ var (
 			"It is necessary that the effective V2 Instance Manager pod CPU request reserves at least the same number of CPU cores configured here, based on the node's allocatable CPU capacity. " +
 			"If the InstanceManagerCPURequest field is set on the node, it overrides the global Guaranteed Instance Manager CPU setting. " +
 			"If the effective CPU request is lower than the assigned CPU cores, the V2 Instance Manager may experience CPU contention and become unstable under heavy workloads. \n\n" +
-			"A minimum of 2 CPU cores is recommended. SPDK uses a busy-polling reactor model where the master reactor handles both I/O polling and management RPCs. " +
-			"With only a single core, heavy I/O workloads can delay RPC processing, causing increased latency, timeout events, and operational instability. " +
-			"Assigning 2 or more cores allows I/O and management tasks to run on separate reactors, improving responsiveness and storage stability. \n\n" +
+			"A minimum of 2 CPU cores is recommended. SPDK uses a busy-polling reactor model. The first (lowest-numbered) core of the mask runs only the admin (main) reactor, which handles management RPCs, " +
+			"and the other cores run the I/O pollers (the NVMe-oF target poll groups and the ublk target). " +
+			"With only a single core, the admin reactor and the I/O pollers share that core, so heavy I/O workloads can delay RPC processing, causing increased latency, timeout events, and operational instability. " +
+			"Assigning 2 or more cores allows I/O and management tasks to run on separate cores, improving responsiveness and storage stability. \n\n" +
 			"Accepts either hexadecimal CPU masks (for example, 0x3 or 0xff) or CPU list format (for example, 0-1,2,5). " +
 			"CPU lists are automatically converted to hexadecimal masks. The default value is 0x3.",
 		Category:           SettingCategoryDangerZone,
@@ -1957,7 +1963,7 @@ var (
 	SettingDefinitionDataEngineNumberOfCPUCores = SettingDefinition{
 		DisplayName: "Data Engine Number of CPU Cores",
 		Description: "Applies only to the V2 Data Engine. It can be applied only when the kubelet CPU policy is set to static. It has higher priority than the Data Engine CPU Mask setting. Therefore, when specified, the CPU Mask setting will be ignored. " +
-			"Specifies the number of CPU cores allocated to the Storage Performance Development Kit (SPDK) target daemon. The daemon is deployed in each Instance Manager pod. When this setting is specified, Longhorn automatically raises the V2 instance manager pod CPU request to at least the configured number of CPU cores. If the field `InstanceManagerCPURequest` on the node or the Guaranteed Instance Manager CPU setting already results in a higher CPU request, the higher value is used. A minimum of 2 CPU cores is recommended. SPDK uses a busy-polling reactor model where the master reactor handles both I/O polling and management RPCs. When only a single core is assigned, heavy I/O workloads can delay or starve RPC processing, resulting in increased latency, timeout events, and operational instability. Assigning 2 or more cores allows I/O and management tasks to run on separate reactors, improving responsiveness and operational stability.",
+			"Specifies the number of CPU cores allocated to the Storage Performance Development Kit (SPDK) target daemon. The daemon is deployed in each Instance Manager pod. When this setting is specified, Longhorn automatically raises the V2 instance manager pod CPU request to at least the configured number of CPU cores. If the field `InstanceManagerCPURequest` on the node or the Guaranteed Instance Manager CPU setting already results in a higher CPU request, the higher value is used. A minimum of 2 CPU cores is recommended. SPDK uses a busy-polling reactor model. The first (lowest-numbered) assigned core runs only the admin (main) reactor, which handles management RPCs, and the other cores run the I/O pollers (the NVMe-oF target poll groups and the ublk target). When only a single core is assigned, the admin reactor and the I/O pollers share that core, so heavy I/O workloads can delay or starve RPC processing, resulting in increased latency, timeout events, and operational instability. Assigning 2 or more cores allows I/O and management tasks to run on separate cores, improving responsiveness and operational stability.",
 		Category:           SettingCategoryDangerZone,
 		Type:               SettingTypeInt,
 		Required:           true,

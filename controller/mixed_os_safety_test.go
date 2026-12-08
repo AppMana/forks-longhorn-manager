@@ -263,7 +263,7 @@ func TestMixedOSLinuxOnlyComponentNodeSelectors(t *testing.T) {
 	bimPod, err := bimCtrl.generateBackingImageManagerPodManifest(&longhorn.BackingImageManager{
 		ObjectMeta: metav1.ObjectMeta{Name: "bim-1", Namespace: TestNamespace},
 		Spec:       longhorn.BackingImageManagerSpec{NodeID: "linux-b", DiskUUID: "disk-linux-b", DiskPath: "/var/lib/longhorn", Image: "longhornio/backing-image-manager:v1.13.0"},
-	}, nil, "", nil)
+	}, nil, "", nil, "")
 	if err != nil {
 		t.Fatalf("generateBackingImageManagerPodManifest: %v", err)
 	}
