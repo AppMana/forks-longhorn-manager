@@ -476,12 +476,13 @@ func (c *BackingImageDataSourceController) syncBackingImageDataSourcePod(bids *l
 	}
 
 	if podReady {
-		storageIP := c.ds.GetIPFromPodByCNISetting(pod, types.SettingNameStorageNetwork)
+		storageIP := podControlEndpoint(pod, c.ds.GetIPFromPodByCNISetting(pod, types.SettingNameStorageNetwork))
 		if bids.Status.StorageIP != storageIP {
 			bids.Status.StorageIP = storageIP
 		}
-		if bids.Status.IP != pod.Status.PodIP {
-			bids.Status.IP = pod.Status.PodIP
+		podEndpoint := podControlEndpoint(pod, pod.Status.PodIP)
+		if bids.Status.IP != podEndpoint {
+			bids.Status.IP = podEndpoint
 		}
 		if !c.isMonitoring(bids.Name) {
 			c.startMonitoring(bids)
@@ -763,13 +764,18 @@ func (c *BackingImageDataSourceController) generateBackingImageDataSourcePodMani
 		}
 	}
 
-	linuxNodeSelector := cloneStringMap(nodeSelector)
-	linuxNodeSelector[corev1.LabelOSStable] = "linux"
+	kubeNode, _ := c.ds.GetKubernetesNodeRO(bids.Spec.NodeID)
+	windowsNode := isWindowsKubernetesNode(kubeNode)
+	targetNodeSelector := platformNodeSelector(nodeSelector, kubeNode)
+	if !windowsNode {
+		targetNodeSelector[corev1.LabelOSStable] = "linux"
+	}
 
 	privileged := true
+	podName := types.GetBackingImageDataSourcePodName(bids.Name)
 	podSpec := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            types.GetBackingImageDataSourcePodName(bids.Name),
+			Name:            podName,
 			Namespace:       c.namespace,
 			OwnerReferences: datastore.GetOwnerReferencesForBackingImageDataSource(bids),
 			Labels:          types.GetBackingImageDataSourceLabels(bids.Name, bids.Spec.NodeID, bids.Spec.DiskUUID),
@@ -778,7 +784,7 @@ func (c *BackingImageDataSourceController) generateBackingImageDataSourcePodMani
 		Spec: corev1.PodSpec{
 			ServiceAccountName: c.serviceAccount,
 			Tolerations:        util.GetDistinctTolerations(tolerations),
-			NodeSelector:       linuxNodeSelector,
+			NodeSelector:       targetNodeSelector,
 			PriorityClassName:  priorityClass.Value,
 			Containers: []corev1.Container{
 				{
@@ -867,6 +873,39 @@ func (c *BackingImageDataSourceController) generateBackingImageDataSourcePodMani
 				Name: registrySecretSetting.Value,
 			},
 		}
+	}
+
+	if windowsNode {
+		slot, err := allocateWindowsBackingImagePortSlot(c.ds, c.namespace, bids.Spec.NodeID, podName)
+		if err != nil {
+			return nil, err
+		}
+		hostProcess := true
+		runAs := `NT AUTHORITY\SYSTEM`
+		winOpts := &corev1.WindowsSecurityContextOptions{HostProcess: &hostProcess, RunAsUserName: &runAs}
+		podSpec.Labels = types.WithWindowsHostProcessLabels(podSpec.Labels)
+		podSpec.Annotations[types.GetLonghornLabelKey(types.WindowsBackingImageListenPortAnnotationKeySuffix)] = strconv.Itoa(slot.listenPort)
+		podSpec.Spec.HostNetwork = true
+		podSpec.Spec.SecurityContext = &corev1.PodSecurityContext{WindowsOptions: winOpts.DeepCopy()}
+		podSpec.Spec.Volumes = nil
+		container := &podSpec.Spec.Containers[0]
+		container.SecurityContext = &corev1.SecurityContext{WindowsOptions: winOpts.DeepCopy()}
+		container.VolumeMounts = nil
+		container.Command = []string{`C:\Windows\System32\cmd.exe`, "/S", "/C"}
+		winArgs := []string{
+			`%CONTAINER_SANDBOX_MOUNT_POINT%\usr\local\bin\backing-image-manager.exe`,
+			"--debug", "data-source",
+			"--disk-path", bids.Spec.DiskPath,
+			"--listen", fmt.Sprintf(":%d", slot.listenPort),
+			"--sync-listen", fmt.Sprintf(":%d", slot.syncPort),
+			"--volume-export-port", strconv.Itoa(slot.exportPort),
+		}
+		for _, a := range cmd[7:] {
+			winArgs = append(winArgs, escapeWindowsCmdMeta(a))
+		}
+		container.Args = winArgs
+		container.ReadinessProbe.TCPSocket.Port = intstr.FromInt(slot.listenPort)
+		return podSpec, nil
 	}
 
 	storageNetwork, err := c.ds.GetSettingWithAutoFillingRO(types.SettingNameStorageNetwork)

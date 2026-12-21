@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"reflect"
 	"strconv"
 	"sync"
@@ -541,13 +540,13 @@ func (c *BackingImageManagerController) syncBackingImageManagerPod(bim *longhorn
 			}
 
 			if bim.Status.CurrentState == longhorn.BackingImageManagerStateRunning {
-				storageIP := c.ds.GetIPFromPodByCNISetting(pod, types.SettingNameStorageNetwork)
+				storageIP := podControlEndpoint(pod, c.ds.GetIPFromPodByCNISetting(pod, types.SettingNameStorageNetwork))
 				if bim.Status.StorageIP != storageIP {
 					bim.Status.StorageIP = storageIP
 					log.Warnf("Inconsistent storage IP from pod %v, update backing image status storage IP %v", pod.Name, bim.Status.StorageIP)
 				}
 
-				bim.Status.IP = pod.Status.PodIP
+				bim.Status.IP = podControlEndpoint(pod, pod.Status.PodIP)
 			}
 		default:
 			log.Errorf("Unexpected pod phase %v, will update backing image manager to state %v", pod.Status.Phase, longhorn.BackingImageManagerStateError)
@@ -776,7 +775,7 @@ func (c *BackingImageManagerController) prepareBackingImageFiles(currentBIM *lon
 				continue
 			}
 			log.Infof("Starting to fetch the data source file from the backing image data source work directory %v", bimtypes.DataSourceDirectoryName)
-			if _, err := cli.Fetch(biRO.Name, biRO.Status.UUID, bids.Status.Checksum, net.JoinHostPort(bids.Status.StorageIP, strconv.Itoa(engineapi.BackingImageDataSourceDefaultPort)), bids.Status.Size); err != nil {
+			if _, err := cli.Fetch(biRO.Name, biRO.Status.UUID, bids.Status.Checksum, engineapi.JoinHostAndDefaultPort(bids.Status.StorageIP, engineapi.BackingImageDataSourceDefaultPort), bids.Status.Size); err != nil {
 				if types.ErrorAlreadyExists(err) {
 					continue
 				}
@@ -918,8 +917,12 @@ func (c *BackingImageManagerController) generateBackingImageManagerPodManifest(b
 		return nil, err
 	}
 
-	linuxNodeSelector := cloneStringMap(nodeSelector)
-	linuxNodeSelector[corev1.LabelOSStable] = "linux"
+	kubeNode, _ := c.ds.GetKubernetesNodeRO(bim.Spec.NodeID)
+	windowsNode := isWindowsKubernetesNode(kubeNode)
+	targetNodeSelector := platformNodeSelector(nodeSelector, kubeNode)
+	if !windowsNode {
+		targetNodeSelector[corev1.LabelOSStable] = "linux"
+	}
 
 	privileged := true
 	podSpec := &corev1.Pod{
@@ -936,7 +939,7 @@ func (c *BackingImageManagerController) generateBackingImageManagerPodManifest(b
 		Spec: corev1.PodSpec{
 			ServiceAccountName: c.serviceAccount,
 			Tolerations:        util.GetDistinctTolerations(tolerations),
-			NodeSelector:       linuxNodeSelector,
+			NodeSelector:       targetNodeSelector,
 			PriorityClassName:  priorityClass.Value,
 			Containers: []corev1.Container{
 				{
@@ -1002,6 +1005,35 @@ func (c *BackingImageManagerController) generateBackingImageManagerPodManifest(b
 				Name: registrySecret,
 			},
 		}
+	}
+
+	if windowsNode {
+		slot, err := allocateWindowsBackingImagePortSlot(c.ds, c.namespace, bim.Spec.NodeID, bim.Name)
+		if err != nil {
+			return nil, err
+		}
+		hostProcess := true
+		runAs := `NT AUTHORITY\SYSTEM`
+		winOpts := &corev1.WindowsSecurityContextOptions{HostProcess: &hostProcess, RunAsUserName: &runAs}
+		podSpec.Labels = types.WithWindowsHostProcessLabels(podSpec.Labels)
+		podSpec.Annotations[types.GetLonghornLabelKey(types.WindowsBackingImageListenPortAnnotationKeySuffix)] = strconv.Itoa(slot.listenPort)
+		podSpec.Spec.HostNetwork = true
+		podSpec.Spec.SecurityContext = &corev1.PodSecurityContext{WindowsOptions: winOpts.DeepCopy()}
+		podSpec.Spec.Volumes = nil
+		container := &podSpec.Spec.Containers[0]
+		container.SecurityContext = &corev1.SecurityContext{WindowsOptions: winOpts.DeepCopy()}
+		container.VolumeMounts = nil
+		container.Command = []string{`C:\Windows\System32\cmd.exe`, "/S", "/C"}
+		container.Args = []string{
+			`%CONTAINER_SANDBOX_MOUNT_POINT%\usr\local\bin\backing-image-manager.exe`,
+			"--debug", "daemon",
+			"--disk-path", bim.Spec.DiskPath,
+			"--listen", fmt.Sprintf(":%d", slot.listenPort),
+			"--sync-listen", fmt.Sprintf(":%d", slot.syncPort),
+			"--port-range", slot.portRange,
+		}
+		container.ReadinessProbe.TCPSocket.Port = intstr.FromInt(slot.listenPort)
+		return podSpec, nil
 	}
 
 	storageNetwork, err := c.ds.GetSettingWithAutoFillingRO(types.SettingNameStorageNetwork)

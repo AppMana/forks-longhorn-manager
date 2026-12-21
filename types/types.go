@@ -293,6 +293,13 @@ const (
 
 	LonghornDriverName = "driver.longhorn.io"
 
+	WindowsBackingImageListenPortAnnotationKeySuffix = "windows-backing-image-listen-port"
+	HostProcessCalicoLabelFQKey                      = "appmana.io/hostprocess"
+	HostProcessCalicoLabelShortKey                   = "appmana-hostprocess"
+
+	NoScheduleTagPrefix = "noschedule/"
+	TolerateTagPrefix   = "tolerate/"
+
 	DefaultDiskPrefix = "default-disk-"
 
 	DeprecatedProvisionerName           = "rancher.io/longhorn"
@@ -562,7 +569,17 @@ func GetBackingImageDirectoryOnHost(diskPath, backingImageName, backingImageUUID
 }
 
 func GetBackingImagePathForReplicaManagerContainer(diskPath, backingImageName, backingImageUUID string) string {
-	return filepath.Join(ReplicaHostPrefix, GetBackingImageDirectoryOnHost(diskPath, backingImageName, backingImageUUID), BackingImageFileName)
+	return getReplicaMountedDataPath(filepath.Join(GetBackingImageDirectoryOnHost(diskPath, backingImageName, backingImageUUID), BackingImageFileName))
+}
+
+func WithWindowsHostProcessLabels(labels map[string]string) map[string]string {
+	out := make(map[string]string, len(labels)+2)
+	for k, v := range labels {
+		out[k] = v
+	}
+	out[HostProcessCalicoLabelFQKey] = "true"
+	out[HostProcessCalicoLabelShortKey] = "true"
+	return out
 }
 
 var (
@@ -1633,21 +1650,46 @@ func GetLHVolumeAttachmentNameFromVolumeName(volName string) string {
 	return volName
 }
 
-// IsSelectorsInTags checks if all the selectors are present in the tags slice.
-// It returns true if all selectors are found, false otherwise.
+// IsSelectorsInTags checks if all required selectors are present in the tags slice,
+// and that every noschedule/<key> taint tag on the target is matched by either
+// noschedule/<key> or tolerate/<key> in selectors. Selectors prefixed with
+// tolerate/<key> act as optional tolerations and do not reject untagged targets.
 func IsSelectorsInTags(tags, selectors []string, allowEmptySelector bool) bool {
 	if !sort.StringsAreSorted(tags) {
 		logrus.Debug("BUG: Tags are not sorted, sorting now")
 		sort.Strings(tags)
 	}
 
-	if len(selectors) == 0 {
+	tolerations := map[string]bool{}
+	var requiredSelectors []string
+	for _, selector := range selectors {
+		switch {
+		case strings.HasPrefix(selector, TolerateTagPrefix):
+			tolerations[strings.TrimPrefix(selector, TolerateTagPrefix)] = true
+		case strings.HasPrefix(selector, NoScheduleTagPrefix):
+			tolerations[strings.TrimPrefix(selector, NoScheduleTagPrefix)] = true
+			requiredSelectors = append(requiredSelectors, selector)
+		default:
+			requiredSelectors = append(requiredSelectors, selector)
+		}
+	}
+
+	for _, tag := range tags {
+		if strings.HasPrefix(tag, NoScheduleTagPrefix) {
+			key := strings.TrimPrefix(tag, NoScheduleTagPrefix)
+			if !tolerations[key] {
+				return false
+			}
+		}
+	}
+
+	if len(requiredSelectors) == 0 && len(tolerations) == 0 {
 		if !allowEmptySelector && len(tags) != 0 {
 			return false
 		}
 	}
 
-	for _, selector := range selectors {
+	for _, selector := range requiredSelectors {
 		index := sort.SearchStrings(tags, selector)
 		// If the selector is not found or the index is out of bounds, return false.
 		if index >= len(tags) || tags[index] != selector {

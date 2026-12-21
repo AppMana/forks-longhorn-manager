@@ -32,7 +32,7 @@ func TestParseWindowsFirewallRemoteAddresses(t *testing.T) {
 		t.Fatalf("got enabled=%v remove=%v remotes=%v", enabled, remove, remotes)
 	}
 	script := buildWindowsFirewallScript(enabled, remove, remotes)
-	for _, needle := range []string{"LonghornWindowsV1Inbound", "3260", "8500-8501", "9500-9503", "10000-20000", "'LocalSubnet','192.0.2.0/24','10.244.0.0/16'"} {
+	for _, needle := range []string{"LonghornWindowsV1Inbound", "3260", "8000-8099", "8500-8501", "9500-9503", "10000-20000", "30000-31000", "'LocalSubnet','192.0.2.0/24','10.244.0.0/16'"} {
 		if !strings.Contains(script, needle) {
 			t.Fatalf("script %q missing %q", script, needle)
 		}

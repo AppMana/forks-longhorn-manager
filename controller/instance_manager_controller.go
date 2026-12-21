@@ -2585,6 +2585,7 @@ func (imc *InstanceManagerController) createWindowsInstanceManagerPodSpec(im *lo
 	runAs := `NT AUTHORITY\SYSTEM`
 	windowsOptions := &corev1.WindowsSecurityContextOptions{HostProcess: &hostProcess, RunAsUserName: &runAs}
 
+	podSpec.Labels = types.WithWindowsHostProcessLabels(podSpec.Labels)
 	podSpec.Spec.HostNetwork = true
 	podSpec.Spec.NodeSelector = platformNodeSelector(nodeSelector, kubeNode)
 	// Multus does not manage the HostProcess network namespace. The pod IP is

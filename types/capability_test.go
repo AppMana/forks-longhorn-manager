@@ -10,6 +10,7 @@ func TestWindowsRequirementsAreRoleSpecific(t *testing.T) {
 	volume := &longhorn.Volume{Spec: longhorn.VolumeSpec{
 		AccessMode:         longhorn.AccessModeReadWriteOnce,
 		DataEngine:         longhorn.DataEngineTypeV1,
+		BackingImage:       "parrot",
 		Frontend:           longhorn.VolumeFrontendISCSI,
 		WorkloadFileSystem: "refs",
 	}}
@@ -22,7 +23,7 @@ func TestWindowsRequirementsAreRoleSpecific(t *testing.T) {
 		"disk":       MissingCapabilities(windows.Disk, requirements.Disk),
 	} {
 		if len(check) != 0 {
-			t.Fatalf("Windows RWO ReFS %s requirements are missing %v", role, check)
+			t.Fatalf("Windows RWO ReFS BackingImage %s requirements are missing %v", role, check)
 		}
 	}
 }

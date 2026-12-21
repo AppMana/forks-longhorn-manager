@@ -72,7 +72,7 @@ require (
 	github.com/longhorn/longhorn-engine v1.14.0-dev-20261004.0.20261022020249-032fb18c0f00
 	github.com/longhorn/longhorn-instance-manager v1.14.0-dev-20260823.0.20261108063739-9add1bfc8a66
 	github.com/longhorn/longhorn-share-manager v1.13.1
-	github.com/longhorn/longhorn-spdk-engine v1.14.0-dev-20260823.0.20261126024941-4bf47ed7f690
+	github.com/longhorn/longhorn-spdk-engine v1.14.0-dev-20260823.0.20261207075832-21d69f5617d7
 	github.com/longhorn/types v0.0.0-20261030035820-c6ac902022cf
 	github.com/prometheus/client_golang v1.24.1
 	// dynamiclistener v0.7.1 has nil pointer dereference issues, so temporarily pin to v0.7.0
@@ -143,7 +143,7 @@ require (
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/google/gnostic-models v0.7.1 // indirect
 	github.com/google/renameio/v2 v2.0.2 // indirect
-	github.com/klauspost/compress v1.20.2 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/longhorn/sparse-tools v0.0.0-20261022004111-a7caacc40965 // indirect
 	github.com/lufia/plan9stats v0.0.0-20251013123823-9fd1530e3ec3 // indirect
 	github.com/lxzan/gws v1.8.9 // indirect
@@ -232,20 +232,20 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
-replace github.com/longhorn/backupstore => github.com/AppMana/forks-backupstore v0.0.0-20261208040245-e58cac904c1e
+replace github.com/longhorn/backupstore => github.com/AppMana/forks-backupstore v0.0.0-20261221014921-78fd1a6dd3af
 
-replace github.com/longhorn/go-common-libs => github.com/AppMana/forks-go-common-libs v0.0.0-20261208040227-a51db8e63511
+replace github.com/longhorn/go-common-libs => github.com/AppMana/forks-go-common-libs v0.0.0-20261221014822-a0cad5224274
 
-replace github.com/longhorn/go-iscsi-helper => github.com/AppMana/forks-go-iscsi-helper v0.0.0-20261208040242-a652df225c59
+replace github.com/longhorn/go-iscsi-helper => github.com/AppMana/forks-go-iscsi-helper v0.0.0-20261221014923-5dada4372b6f
 
-replace github.com/longhorn/longhorn-engine => github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261208040335-197a7f437bcb
+replace github.com/longhorn/longhorn-engine => github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261221020141-5766b66b7785
 
-replace github.com/longhorn/longhorn-instance-manager => github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261208040404-8cb642b4cc8a
+replace github.com/longhorn/longhorn-instance-manager => github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261221020225-8b1d646a5f2a
 
-replace github.com/longhorn/longhorn-spdk-engine => github.com/AppMana/forks-longhorn-spdk-engine v1.13.0-dev-20260712.0.20261208033707-265362d67d9c
+replace github.com/longhorn/longhorn-spdk-engine => github.com/AppMana/forks-longhorn-spdk-engine v1.13.0-dev-20260712.0.20261221011659-c006eefa340b
 
-replace github.com/longhorn/sparse-tools => github.com/AppMana/forks-sparse-tools v0.0.0-20261207165224-8ee1d8de7a8e
+replace github.com/longhorn/sparse-tools => github.com/AppMana/forks-sparse-tools v0.0.0-20261221014818-9f6a42070a1c
 
 replace github.com/kubernetes-csi/csi-proxy/client => github.com/AppMana/forks-csi-proxy/client v1.1.3-0.20260718050850-b92f38c9847d
 
-replace github.com/longhorn/backing-image-manager => github.com/AppMana/forks-longhorn-backing-image-manager v0.0.0-20261208040407-ab4829107b10
+replace github.com/longhorn/backing-image-manager => github.com/AppMana/forks-longhorn-backing-image-manager v0.0.0-20261221020215-c5132e87d38e

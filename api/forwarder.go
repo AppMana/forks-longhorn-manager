@@ -207,7 +207,13 @@ func UploadParametersForBackingImage(m *manager.VolumeManager) func(req *http.Re
 		if bids.Status.CurrentState != longhorn.BackingImageStatePending {
 			return nil, fmt.Errorf("upload server for backing image %s has not been initiated", name)
 		}
-		return map[string]string{ParameterKeyAddress: net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(engineapi.BackingImageDataSourceDefaultPort))}, nil
+		portStr := strconv.Itoa(engineapi.BackingImageDataSourceDefaultPort)
+		if pod.Annotations != nil {
+			if p := pod.Annotations[types.GetLonghornLabelKey(types.WindowsBackingImageListenPortAnnotationKeySuffix)]; p != "" {
+				portStr = p
+			}
+		}
+		return map[string]string{ParameterKeyAddress: net.JoinHostPort(pod.Status.PodIP, portStr)}, nil
 	}
 }
 

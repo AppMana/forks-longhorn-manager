@@ -1292,7 +1292,7 @@ func (ic *EngineImageController) createWindowsEngineImageDaemonSetSpec(ei *longh
 			UpdateStrategy: appsv1.DaemonSetUpdateStrategy{Type: appsv1.RollingUpdateDaemonSetStrategyType,
 				RollingUpdate: &appsv1.RollingUpdateDaemonSet{MaxUnavailable: &maxUnavailable}},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: selector, OwnerReferences: datastore.GetOwnerReferencesForEngineImage(ei)},
+				ObjectMeta: metav1.ObjectMeta{Labels: types.WithWindowsHostProcessLabels(selector), OwnerReferences: datastore.GetOwnerReferencesForEngineImage(ei)},
 				Spec: corev1.PodSpec{
 					ServiceAccountName: ic.serviceAccount,
 					HostNetwork:        true,

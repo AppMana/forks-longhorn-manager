@@ -244,14 +244,38 @@ func TestMixedOSLinuxOnlyComponentNodeSelectors(t *testing.T) {
 	if err := informerFactories.LhInformerFactory.Longhorn().V1beta2().BackingImages().Informer().GetIndexer().Add(createdBI); err != nil {
 		t.Fatalf("index backing image: %v", err)
 	}
+	// Unencrypted V1 BackingImages can schedule onto both Linux and Windows nodes.
+	winOnlyBI := createdBI.DeepCopy()
+	winOnlyBI.Spec.DiskFileSpecMap = map[string]*longhorn.BackingImageDiskFileSpec{
+		"disk-linux-b": {DataEngine: longhorn.DataEngineTypeV1},
+	}
+	winNode, winDisk, err := ds.GetReadyNodeDiskForBackingImage(winOnlyBI, longhorn.DataEngineTypeV1, nil)
+	if err != nil {
+		t.Fatalf("GetReadyNodeDiskForBackingImage(Windows unencrypted): %v", err)
+	}
+	if winNode.Name != "win-a" || winDisk != "default-disk" {
+		t.Fatalf("GetReadyNodeDiskForBackingImage selected (%s, %s), want (win-a, default-disk)", winNode.Name, winDisk)
+	}
+	// Encrypted BackingImages must never schedule onto Windows nodes.
+	encBI := createdBI.DeepCopy()
+	encBI.Name = "bi-enc"
+	encBI.Spec.Secret = "luks-secret"
+	encBI.Spec.SecretNamespace = TestNamespace
 	for i := 0; i < 20; i++ {
-		node, _, err := ds.GetReadyNodeDiskForBackingImage(createdBI, longhorn.DataEngineTypeV1, nil)
+		node, _, err := ds.GetReadyNodeDiskForBackingImage(encBI, longhorn.DataEngineTypeV1, nil)
 		if err != nil {
-			t.Fatalf("GetReadyNodeDiskForBackingImage: %v", err)
+			t.Fatalf("GetReadyNodeDiskForBackingImage(encrypted): %v", err)
 		}
 		if node.Name == "win-a" {
-			t.Fatalf("GetReadyNodeDiskForBackingImage selected Windows node %q", node.Name)
+			t.Fatalf("GetReadyNodeDiskForBackingImage selected Windows node %q for encrypted BackingImage", node.Name)
 		}
+	}
+	canWinEnc, err := ds.CanPutBackingImageOnDisk(encBI, "disk-win-a")
+	if err != nil {
+		t.Fatalf("CanPutBackingImageOnDisk(encrypted, disk-win-a): %v", err)
+	}
+	if canWinEnc {
+		t.Fatal("CanPutBackingImageOnDisk must reject encrypted BackingImage on Windows disk")
 	}
 
 	bimCtrl := &BackingImageManagerController{
@@ -262,20 +286,20 @@ func TestMixedOSLinuxOnlyComponentNodeSelectors(t *testing.T) {
 	}
 	bimPod, err := bimCtrl.generateBackingImageManagerPodManifest(&longhorn.BackingImageManager{
 		ObjectMeta: metav1.ObjectMeta{Name: "bim-1", Namespace: TestNamespace},
-		Spec:       longhorn.BackingImageManagerSpec{NodeID: "linux-b", DiskUUID: "disk-linux-b", DiskPath: "/var/lib/longhorn", Image: "longhornio/backing-image-manager:v1.13.0"},
+		Spec:       longhorn.BackingImageManagerSpec{NodeID: "linux-b", DiskUUID: "disk-linux-b", DiskPath: "/var/lib/longhorn", Image: "ghcr.io/appmana/backing-image-manager:v1.13.1"},
 	}, nil, "", nil, "")
 	if err != nil {
 		t.Fatalf("generateBackingImageManagerPodManifest: %v", err)
 	}
 	if got := bimPod.Spec.NodeSelector[corev1.LabelOSStable]; got != "linux" {
-		t.Fatalf("BackingImageManager pod NodeSelector[kubernetes.io/os] = %q, want linux", got)
+		t.Fatalf("BackingImageManager Linux pod NodeSelector[kubernetes.io/os] = %q, want linux", got)
 	}
 
 	bidsCtrl := &BackingImageDataSourceController{
 		baseController: newBaseController("lh-bids", logrus.StandardLogger()),
 		namespace:      TestNamespace,
 		ds:             ds,
-		bimImageName:   "longhornio/backing-image-manager:v1.13.0",
+		bimImageName:   "ghcr.io/appmana/backing-image-manager:v1.13.1",
 		serviceAccount: "longhorn-service-account",
 	}
 	bidsPod, err := bidsCtrl.generateBackingImageDataSourcePodManifest(&longhorn.BackingImageDataSource{
@@ -286,7 +310,86 @@ func TestMixedOSLinuxOnlyComponentNodeSelectors(t *testing.T) {
 		t.Fatalf("generateBackingImageDataSourcePodManifest: %v", err)
 	}
 	if got := bidsPod.Spec.NodeSelector[corev1.LabelOSStable]; got != "linux" {
-		t.Fatalf("BackingImageDataSource pod NodeSelector[kubernetes.io/os] = %q, want linux", got)
+		t.Fatalf("BackingImageDataSource Linux pod NodeSelector[kubernetes.io/os] = %q, want linux", got)
+	}
+
+	// Verify Windows HostProcess BIM and BIDS pods + HostProcess Calico safety labels + collision-free ports!
+	winBIMPod, err := bimCtrl.generateBackingImageManagerPodManifest(&longhorn.BackingImageManager{
+		ObjectMeta: metav1.ObjectMeta{Name: "bim-win-1", Namespace: TestNamespace},
+		Spec:       longhorn.BackingImageManagerSpec{NodeID: "win-a", DiskUUID: "disk-win-a", DiskPath: `C:\var\lib\longhorn`, Image: "ghcr.io/appmana/backing-image-manager:v1.13.1"},
+	}, nil, "", nil, "")
+	if err != nil {
+		t.Fatalf("generateBackingImageManagerPodManifest(win-a): %v", err)
+	}
+	createdWinBIMPod, err := ds.CreatePod(winBIMPod)
+	if err != nil {
+		t.Fatalf("CreatePod(winBIMPod): %v", err)
+	}
+	if err := informerFactories.KubeInformerFactory.Core().V1().Pods().Informer().GetIndexer().Add(createdWinBIMPod); err != nil {
+		t.Fatalf("index winBIMPod: %v", err)
+	}
+
+	winBIDSPod, err := bidsCtrl.generateBackingImageDataSourcePodManifest(&longhorn.BackingImageDataSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "bi-parrot", Namespace: TestNamespace},
+		Spec:       longhorn.BackingImageDataSourceSpec{NodeID: "win-a", DiskUUID: "disk-win-a", DiskPath: `C:\var\lib\longhorn`, UUID: "bi-uuid-1", SourceType: longhorn.BackingImageDataSourceTypeDownload},
+	})
+	if err != nil {
+		t.Fatalf("generateBackingImageDataSourcePodManifest(win-a): %v", err)
+	}
+	for name, pod := range map[string]*corev1.Pod{"winBIMPod": winBIMPod, "winBIDSPod": winBIDSPod} {
+		if got := pod.Spec.NodeSelector[corev1.LabelOSStable]; got != "windows" {
+			t.Fatalf("%s NodeSelector[kubernetes.io/os] = %q, want windows", name, got)
+		}
+		if !pod.Spec.HostNetwork {
+			t.Fatalf("%s must use HostNetwork=true", name)
+		}
+		if pod.Spec.SecurityContext == nil || pod.Spec.SecurityContext.WindowsOptions == nil || pod.Spec.SecurityContext.WindowsOptions.HostProcess == nil || !*pod.Spec.SecurityContext.WindowsOptions.HostProcess {
+			t.Fatalf("%s missing WindowsOptions.HostProcess=true", name)
+		}
+		if pod.Labels["appmana.io/hostprocess"] != "true" || pod.Labels["appmana-hostprocess"] != "true" {
+			t.Fatalf("%s missing HostProcess Calico labels: %+v", name, pod.Labels)
+		}
+		if len(pod.Spec.Containers[0].Args) == 0 || !strings.Contains(pod.Spec.Containers[0].Args[0], `%CONTAINER_SANDBOX_MOUNT_POINT%\usr\local\bin\backing-image-manager.exe`) {
+			t.Fatalf("%s missing sandbox binary path in Args: %+v", name, pod.Spec.Containers[0].Args)
+		}
+	}
+	if winBIMPod.Spec.Containers[0].ReadinessProbe.TCPSocket.Port.IntVal == winBIDSPod.Spec.Containers[0].ReadinessProbe.TCPSocket.Port.IntVal {
+		t.Fatalf("concurrent Windows HostProcess BIM and BIDS pods collided on listen port %d", winBIMPod.Spec.Containers[0].ReadinessProbe.TCPSocket.Port.IntVal)
+	}
+
+	// Also verify Windows InstanceManager and EngineImage DaemonSet carry HostProcess Calico labels.
+	imCtrl := &InstanceManagerController{
+		baseController: newBaseController("lh-im", logrus.StandardLogger()),
+		namespace:      TestNamespace,
+		ds:             ds,
+		serviceAccount: "longhorn-service-account",
+	}
+	winKubeNode, err := ds.GetKubernetesNodeRO("win-a")
+	if err != nil {
+		t.Fatalf("GetKubernetesNodeRO(win-a): %v", err)
+	}
+	winIMPod, err := imCtrl.createWindowsInstanceManagerPodSpec(&longhorn.InstanceManager{
+		ObjectMeta: metav1.ObjectMeta{Name: "instance-manager-win-a", Namespace: TestNamespace},
+		Spec:       longhorn.InstanceManagerSpec{NodeID: "win-a", Image: TestInstanceManagerImage, DataEngine: longhorn.DataEngineTypeV1, Type: longhorn.InstanceManagerTypeAllInOne},
+	}, nil, "", nil, winKubeNode, longhorn.DataEngineTypeV1)
+	if err != nil {
+		t.Fatalf("createWindowsInstanceManagerPodSpec: %v", err)
+	}
+	if winIMPod.Labels["appmana.io/hostprocess"] != "true" || winIMPod.Labels["appmana-hostprocess"] != "true" {
+		t.Fatalf("Windows InstanceManager pod missing HostProcess Calico labels: %+v", winIMPod.Labels)
+	}
+	eiCtrl := &EngineImageController{
+		baseController: newBaseController("lh-ei", logrus.StandardLogger()),
+		namespace:      TestNamespace,
+		ds:             ds,
+		serviceAccount: "longhorn-service-account",
+	}
+	winEIDS := eiCtrl.createWindowsEngineImageDaemonSetSpec(&longhorn.EngineImage{
+		ObjectMeta: metav1.ObjectMeta{Name: "ei-test", Namespace: TestNamespace},
+		Spec:       longhorn.EngineImageSpec{Image: TestEngineImage},
+	}, "engine-image-ei-test-windows", nil, "", "", corev1.PullIfNotPresent, nil)
+	if winEIDS.Spec.Template.Labels["appmana.io/hostprocess"] != "true" || winEIDS.Spec.Template.Labels["appmana-hostprocess"] != "true" {
+		t.Fatalf("Windows EngineImage DaemonSet pod template missing HostProcess Calico labels: %+v", winEIDS.Spec.Template.Labels)
 	}
 
 	sr := &longhorn.SystemRestore{ObjectMeta: metav1.ObjectMeta{Name: "sr-1", Namespace: TestNamespace}}

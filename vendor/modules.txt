@@ -258,11 +258,18 @@ github.com/jinzhu/copier
 # github.com/json-iterator/go v1.1.12
 ## explicit; go 1.12
 github.com/json-iterator/go
-# github.com/klauspost/compress v1.20.2
+# github.com/klauspost/compress v1.20.5
 ## explicit; go 1.25
+github.com/klauspost/compress
 github.com/klauspost/compress/flate
+github.com/klauspost/compress/fse
+github.com/klauspost/compress/huff0
+github.com/klauspost/compress/internal/cpuinfo
 github.com/klauspost/compress/internal/le
 github.com/klauspost/compress/internal/regmask
+github.com/klauspost/compress/internal/snapref
+github.com/klauspost/compress/zstd
+github.com/klauspost/compress/zstd/internal/xxhash
 # github.com/kr/pretty v0.3.1
 ## explicit; go 1.12
 github.com/kr/pretty
@@ -287,14 +294,14 @@ github.com/kubernetes-csi/csi-proxy/client/groups/volume/v2alpha1
 # github.com/liggitt/tabwriter v0.0.0-20181228230101-89fcab3d43de
 ## explicit
 github.com/liggitt/tabwriter
-# github.com/longhorn/backing-image-manager v1.13.0 => github.com/AppMana/forks-longhorn-backing-image-manager v0.0.0-20261208040407-ab4829107b10
+# github.com/longhorn/backing-image-manager v1.13.0 => github.com/AppMana/forks-longhorn-backing-image-manager v0.0.0-20261221020215-c5132e87d38e
 ## explicit; go 1.26.0
 github.com/longhorn/backing-image-manager/api
 github.com/longhorn/backing-image-manager/pkg/client
 github.com/longhorn/backing-image-manager/pkg/meta
 github.com/longhorn/backing-image-manager/pkg/types
 github.com/longhorn/backing-image-manager/pkg/util
-# github.com/longhorn/backupstore v0.0.0-20261126014319-1a59e1ebb9d9 => github.com/AppMana/forks-backupstore v0.0.0-20261208040245-e58cac904c1e
+# github.com/longhorn/backupstore v0.0.0-20261126014319-1a59e1ebb9d9 => github.com/AppMana/forks-backupstore v0.0.0-20261221014921-78fd1a6dd3af
 ## explicit; go 1.26.0
 github.com/longhorn/backupstore
 github.com/longhorn/backupstore/backupbackingimage
@@ -303,7 +310,7 @@ github.com/longhorn/backupstore/logging
 github.com/longhorn/backupstore/systembackup
 github.com/longhorn/backupstore/types
 github.com/longhorn/backupstore/util
-# github.com/longhorn/go-common-libs v0.0.0-20261114062950-d3ec8b4403d1 => github.com/AppMana/forks-go-common-libs v0.0.0-20261208040227-a51db8e63511
+# github.com/longhorn/go-common-libs v0.0.0-20261114062950-d3ec8b4403d1 => github.com/AppMana/forks-go-common-libs v0.0.0-20261221014822-a0cad5224274
 ## explicit; go 1.26.0
 github.com/longhorn/go-common-libs/backingimage
 github.com/longhorn/go-common-libs/backup
@@ -320,7 +327,7 @@ github.com/longhorn/go-common-libs/sync
 github.com/longhorn/go-common-libs/sys
 github.com/longhorn/go-common-libs/types
 github.com/longhorn/go-common-libs/utils
-# github.com/longhorn/go-iscsi-helper v0.0.0-20261111091915-a9bc4284e8cf => github.com/AppMana/forks-go-iscsi-helper v0.0.0-20261208040242-a652df225c59
+# github.com/longhorn/go-iscsi-helper v0.0.0-20261111091915-a9bc4284e8cf => github.com/AppMana/forks-go-iscsi-helper v0.0.0-20261221014923-5dada4372b6f
 ## explicit; go 1.26.0
 github.com/longhorn/go-iscsi-helper/iscsi
 github.com/longhorn/go-iscsi-helper/iscsidev
@@ -336,15 +343,16 @@ github.com/longhorn/go-spdk-helper/pkg/spdk/setup
 github.com/longhorn/go-spdk-helper/pkg/spdk/types
 github.com/longhorn/go-spdk-helper/pkg/types
 github.com/longhorn/go-spdk-helper/pkg/util
-# github.com/longhorn/longhorn-engine v1.14.0-dev-20261004.0.20261022020249-032fb18c0f00 => github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261208040335-197a7f437bcb
+# github.com/longhorn/longhorn-engine v1.14.0-dev-20261004.0.20261022020249-032fb18c0f00 => github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261221020141-5766b66b7785
 ## explicit; go 1.26.0
 github.com/longhorn/longhorn-engine/pkg/interceptor
 github.com/longhorn/longhorn-engine/pkg/meta
 github.com/longhorn/longhorn-engine/pkg/namedpipe
+github.com/longhorn/longhorn-engine/pkg/qcow
 github.com/longhorn/longhorn-engine/pkg/replica/client
 github.com/longhorn/longhorn-engine/pkg/types
 github.com/longhorn/longhorn-engine/pkg/util
-# github.com/longhorn/longhorn-instance-manager v1.14.0-dev-20260823.0.20261108063739-9add1bfc8a66 => github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261208040404-8cb642b4cc8a
+# github.com/longhorn/longhorn-instance-manager v1.14.0-dev-20260823.0.20261108063739-9add1bfc8a66 => github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261221020225-8b1d646a5f2a
 ## explicit; go 1.26.0
 github.com/longhorn/longhorn-instance-manager/pkg/api
 github.com/longhorn/longhorn-instance-manager/pkg/client
@@ -355,7 +363,7 @@ github.com/longhorn/longhorn-instance-manager/pkg/util
 ## explicit; go 1.26.0
 github.com/longhorn/longhorn-share-manager/pkg/client
 github.com/longhorn/longhorn-share-manager/pkg/types
-# github.com/longhorn/longhorn-spdk-engine v1.14.0-dev-20260823.0.20261126024941-4bf47ed7f690 => github.com/AppMana/forks-longhorn-spdk-engine v1.13.0-dev-20260712.0.20261208033707-265362d67d9c
+# github.com/longhorn/longhorn-spdk-engine v1.14.0-dev-20260823.0.20261207075832-21d69f5617d7 => github.com/AppMana/forks-longhorn-spdk-engine v1.13.0-dev-20260712.0.20261221011659-c006eefa340b
 ## explicit; go 1.26.0
 github.com/longhorn/longhorn-spdk-engine/pkg/api
 github.com/longhorn/longhorn-spdk-engine/pkg/client
@@ -369,7 +377,7 @@ github.com/longhorn/longhorn-spdk-engine/pkg/spdk/disk/virtio-scsi
 github.com/longhorn/longhorn-spdk-engine/pkg/types
 github.com/longhorn/longhorn-spdk-engine/pkg/util
 github.com/longhorn/longhorn-spdk-engine/pkg/util/broadcaster
-# github.com/longhorn/sparse-tools v0.0.0-20261022004111-a7caacc40965 => github.com/AppMana/forks-sparse-tools v0.0.0-20261207165224-8ee1d8de7a8e
+# github.com/longhorn/sparse-tools v0.0.0-20261022004111-a7caacc40965 => github.com/AppMana/forks-sparse-tools v0.0.0-20261221014818-9f6a42070a1c
 ## explicit; go 1.24.0
 github.com/longhorn/sparse-tools/sparse
 github.com/longhorn/sparse-tools/types
@@ -1454,12 +1462,12 @@ sigs.k8s.io/yaml/kyaml
 # k8s.io/sample-apiserver => k8s.io/sample-apiserver v0.36.4
 # k8s.io/sample-cli-plugin => k8s.io/sample-cli-plugin v0.36.4
 # k8s.io/sample-controller => k8s.io/sample-controller v0.36.4
-# github.com/longhorn/backupstore => github.com/AppMana/forks-backupstore v0.0.0-20261208040245-e58cac904c1e
-# github.com/longhorn/go-common-libs => github.com/AppMana/forks-go-common-libs v0.0.0-20261208040227-a51db8e63511
-# github.com/longhorn/go-iscsi-helper => github.com/AppMana/forks-go-iscsi-helper v0.0.0-20261208040242-a652df225c59
-# github.com/longhorn/longhorn-engine => github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261208040335-197a7f437bcb
-# github.com/longhorn/longhorn-instance-manager => github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261208040404-8cb642b4cc8a
-# github.com/longhorn/longhorn-spdk-engine => github.com/AppMana/forks-longhorn-spdk-engine v1.13.0-dev-20260712.0.20261208033707-265362d67d9c
-# github.com/longhorn/sparse-tools => github.com/AppMana/forks-sparse-tools v0.0.0-20261207165224-8ee1d8de7a8e
+# github.com/longhorn/backupstore => github.com/AppMana/forks-backupstore v0.0.0-20261221014921-78fd1a6dd3af
+# github.com/longhorn/go-common-libs => github.com/AppMana/forks-go-common-libs v0.0.0-20261221014822-a0cad5224274
+# github.com/longhorn/go-iscsi-helper => github.com/AppMana/forks-go-iscsi-helper v0.0.0-20261221014923-5dada4372b6f
+# github.com/longhorn/longhorn-engine => github.com/AppMana/forks-longhorn-engine v1.13.0-dev-20260712.0.20261221020141-5766b66b7785
+# github.com/longhorn/longhorn-instance-manager => github.com/AppMana/forks-longhorn-instance-manager v1.13.0-dev-20260712.0.20261221020225-8b1d646a5f2a
+# github.com/longhorn/longhorn-spdk-engine => github.com/AppMana/forks-longhorn-spdk-engine v1.13.0-dev-20260712.0.20261221011659-c006eefa340b
+# github.com/longhorn/sparse-tools => github.com/AppMana/forks-sparse-tools v0.0.0-20261221014818-9f6a42070a1c
 # github.com/kubernetes-csi/csi-proxy/client => github.com/AppMana/forks-csi-proxy/client v1.1.3-0.20260718050850-b92f38c9847d
-# github.com/longhorn/backing-image-manager => github.com/AppMana/forks-longhorn-backing-image-manager v0.0.0-20261208040407-ab4829107b10
+# github.com/longhorn/backing-image-manager => github.com/AppMana/forks-longhorn-backing-image-manager v0.0.0-20261221020215-c5132e87d38e

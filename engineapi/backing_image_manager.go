@@ -33,6 +33,16 @@ func CheckBackingImageManagerCompatibility(bimMinVersion, bimVersion int) error 
 	return nil
 }
 
+func JoinHostAndDefaultPort(addr string, defaultPort int) string {
+	if addr == "" {
+		return ""
+	}
+	if _, _, err := net.SplitHostPort(addr); err == nil {
+		return addr
+	}
+	return net.JoinHostPort(addr, strconv.Itoa(defaultPort))
+}
+
 func NewBackingImageManagerClient(bim *longhorn.BackingImageManager) (*BackingImageManagerClient, error) {
 	if bim.Status.CurrentState != longhorn.BackingImageManagerStateRunning || bim.Status.IP == "" {
 		return nil, fmt.Errorf("invalid Backing Image Manager %v, state: %v, IP: %v", bim.Name, bim.Status.CurrentState, bim.Status.IP)
@@ -47,7 +57,7 @@ func NewBackingImageManagerClient(bim *longhorn.BackingImageManager) (*BackingIm
 		ip:            bim.Status.IP,
 		apiMinVersion: bim.Status.APIMinVersion,
 		apiVersion:    bim.Status.APIVersion,
-		grpcClient:    bimclient.NewBackingImageManagerClient(net.JoinHostPort(bim.Status.IP, strconv.Itoa(BackingImageManagerDefaultPort))),
+		grpcClient:    bimclient.NewBackingImageManagerClient(JoinHostAndDefaultPort(bim.Status.IP, BackingImageManagerDefaultPort)),
 	}, nil
 }
 
@@ -86,7 +96,7 @@ func (c *BackingImageManagerClient) Sync(name, uuid, checksum, fromHost string, 
 	if err := CheckBackingImageManagerCompatibility(c.apiMinVersion, c.apiVersion); err != nil {
 		return nil, err
 	}
-	resp, err := c.grpcClient.Sync(name, uuid, checksum, net.JoinHostPort(fromHost, strconv.Itoa(BackingImageManagerDefaultPort)), size)
+	resp, err := c.grpcClient.Sync(name, uuid, checksum, JoinHostAndDefaultPort(fromHost, BackingImageManagerDefaultPort), size)
 	if err != nil {
 		return nil, err
 	}

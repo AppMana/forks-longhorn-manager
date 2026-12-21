@@ -4032,13 +4032,14 @@ func (s *DataStore) GetReadyNodeDiskForBackingImage(backingImage *longhorn.Backi
 
 	r := rand.New(rand.NewSource(time.Now().UnixNano()))
 	r.Shuffle(len(nodeList), func(i, j int) { nodeList[i], nodeList[j] = nodeList[j], nodeList[i] })
+	encryptedBI := isEncryptedBackingImage(backingImage)
 	for _, node := range nodeList {
 		if kubeNode, err := s.GetKubernetesNodeRO(node.Name); err == nil && kubeNode != nil {
 			operatingSystem := kubeNode.Status.NodeInfo.OperatingSystem
 			if value := kubeNode.Labels[corev1.LabelOSStable]; value != "" {
 				operatingSystem = value
 			}
-			if strings.EqualFold(operatingSystem, "windows") {
+			if strings.EqualFold(operatingSystem, "windows") && (encryptedBI || types.IsDataEngineV2(dataEngine)) {
 				continue
 			}
 		}
@@ -7926,6 +7927,17 @@ func (s *DataStore) CanPutBackingImageOnDisk(backingImage *longhorn.BackingImage
 	if err != nil {
 		return false, errors.Wrapf(err, "failed to get the node of the disk %v", diskUUID)
 	}
+	if isEncryptedBackingImage(backingImage) {
+		if kubeNode, kErr := s.GetKubernetesNodeRO(node.Name); kErr == nil && kubeNode != nil {
+			operatingSystem := kubeNode.Status.NodeInfo.OperatingSystem
+			if value := kubeNode.Labels[corev1.LabelOSStable]; value != "" {
+				operatingSystem = value
+			}
+			if strings.EqualFold(operatingSystem, "windows") {
+				return false, nil
+			}
+		}
+	}
 
 	allowEmptyNodeSelectorVolume, err := s.GetSettingAsBool(types.SettingNameAllowEmptyNodeSelectorVolume)
 	if err != nil {
@@ -7948,6 +7960,22 @@ func (s *DataStore) CanPutBackingImageOnDisk(backingImage *longhorn.BackingImage
 		}
 	}
 	return true, nil
+}
+
+func isEncryptedBackingImage(bi *longhorn.BackingImage) bool {
+	if bi == nil {
+		return false
+	}
+	if bi.Spec.Secret != "" || bi.Spec.SecretNamespace != "" {
+		return true
+	}
+	if bi.Spec.SourceType == longhorn.BackingImageDataSourceTypeClone {
+		enc := strings.TrimSpace(bi.Spec.SourceParameters[longhorn.DataSourceTypeCloneParameterEncryption])
+		if enc != "" && !strings.EqualFold(enc, "ignore") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *DataStore) GetOneBackingImageReadyNodeDisk(backingImage *longhorn.BackingImage) (*longhorn.Node, string, error) {

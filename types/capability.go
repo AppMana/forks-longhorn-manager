@@ -153,15 +153,16 @@ func LegacyLinuxNodeCapabilities() longhorn.EngineImageNodeCapabilities {
 }
 
 // WindowsV1NodeCapabilities is deliberately narrower than Linux. In
-// particular it omits RWX, strict-local, encryption, backing images, and
-// filesystem freeze. The scheduler must never infer those features merely
-// because the engine image pod is ready on the node.
+// particular it omits RWX, strict-local, encryption, and filesystem freeze.
+// The scheduler must never infer those features merely because the engine
+// image pod is ready on the node.
 func WindowsV1NodeCapabilities() longhorn.EngineImageNodeCapabilities {
 	common := []string{
 		EngineCapabilityV1,
 		EngineCapabilityRWO,
 		EngineCapabilityRWOP,
 		EngineCapabilityBestEffort,
+		EngineCapabilityBackingImage,
 	}
 	return longhorn.EngineImageNodeCapabilities{
 		Controller: append([]string{}, common...),

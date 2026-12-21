@@ -191,6 +191,42 @@ func (s *TestSuite) TestIsSelectorsInTags(c *C) {
 			allowEmptySelector: true,
 			expected:           false,
 		},
+		"noschedule taint rejects empty selector even when allowEmptySelector is true": {
+			inputTags:          []string{"windows", "noschedule/windows"},
+			inputSelectors:     []string{},
+			allowEmptySelector: true,
+			expected:           false,
+		},
+		"noschedule taint rejects selector without matching toleration": {
+			inputTags:          []string{"windows", "noschedule/windows"},
+			inputSelectors:     []string{"windows"},
+			allowEmptySelector: true,
+			expected:           false,
+		},
+		"windows-only selector with toleration matches windows tainted node": {
+			inputTags:          []string{"windows", "noschedule/windows"},
+			inputSelectors:     []string{"windows", "tolerate/windows"},
+			allowEmptySelector: true,
+			expected:           true,
+		},
+		"windows-only selector rejects untagged linux node": {
+			inputTags:          []string{},
+			inputSelectors:     []string{"windows", "tolerate/windows"},
+			allowEmptySelector: true,
+			expected:           false,
+		},
+		"mixed-os toleration matches both untagged linux and tainted windows nodes": {
+			inputTags:          []string{},
+			inputSelectors:     []string{"tolerate/windows"},
+			allowEmptySelector: true,
+			expected:           true,
+		},
+		"mixed-os toleration matches tainted windows node": {
+			inputTags:          []string{"windows", "noschedule/windows"},
+			inputSelectors:     []string{"tolerate/windows"},
+			allowEmptySelector: true,
+			expected:           true,
+		},
 	}
 
 	for testName, testCase := range testCases {

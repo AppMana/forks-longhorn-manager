@@ -88,7 +88,7 @@ func buildWindowsFirewallScript(enabled, remove bool, remotes []string) string {
 	for _, r := range remotes {
 		quotedRemotes = append(quotedRemotes, "'"+r+"'")
 	}
-	ports := `'3260','8500-8501','9500-9503','10000-20000'`
+	ports := `'3260','8000-8099','8500-8501','9500-9503','10000-20000','30000-31000'`
 	remoteArray := "@(" + strings.Join(quotedRemotes, ",") + ")"
 	return fmt.Sprintf(
 		`$ErrorActionPreference='Stop'; `+

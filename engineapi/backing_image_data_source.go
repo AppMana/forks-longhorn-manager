@@ -1,9 +1,6 @@
 package engineapi
 
 import (
-	"net"
-	"strconv"
-
 	bimapi "github.com/longhorn/backing-image-manager/api"
 	bimclient "github.com/longhorn/backing-image-manager/pkg/client"
 )
@@ -31,7 +28,7 @@ type BackingImageDataSourceClient struct {
 func NewBackingImageDataSourceClient(ip string) *BackingImageDataSourceClient {
 	return &BackingImageDataSourceClient{
 		bimclient.DataSourceClient{
-			Remote: net.JoinHostPort(ip, strconv.Itoa(BackingImageDataSourceDefaultPort)),
+			Remote: JoinHostAndDefaultPort(ip, BackingImageDataSourceDefaultPort),
 		},
 	}
 }

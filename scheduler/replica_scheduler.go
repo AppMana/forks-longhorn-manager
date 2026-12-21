@@ -1559,7 +1559,10 @@ func (rcs *ReplicaScheduler) GetReadyNodeForVolumeAttach(volume *longhorn.Volume
 				return "", err
 			}
 			candidateNodes := make(map[string]bool, len(attachableNodes))
-			for nodeID := range attachableNodes {
+			for nodeID, node := range attachableNodes {
+				if !types.IsSelectorsInTags(node.Spec.Tags, volume.Spec.NodeSelector, allowEmptyNodeSelectorVolume) {
+					continue
+				}
 				candidateNodes[nodeID] = true
 			}
 			return rcs.pickPreferredAttachableNodeForVolumeAttach(volume, candidateNodes, preferredNodeID)
