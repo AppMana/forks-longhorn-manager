@@ -1650,6 +1650,35 @@ func GetLHVolumeAttachmentNameFromVolumeName(volName string) string {
 	return volName
 }
 
+func IsTolerateSelector(selector string) bool {
+	return strings.HasPrefix(selector, TolerateTagPrefix) && len(selector) > len(TolerateTagPrefix)
+}
+
+func ExpandSelectableTags(tags []string) []string {
+	seen := make(map[string]struct{}, len(tags))
+	out := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if _, ok := seen[tag]; !ok {
+			seen[tag] = struct{}{}
+			out = append(out, tag)
+		}
+	}
+	for _, tag := range tags {
+		if strings.HasPrefix(tag, NoScheduleTagPrefix) {
+			key := strings.TrimPrefix(tag, NoScheduleTagPrefix)
+			if key == "" {
+				continue
+			}
+			tol := TolerateTagPrefix + key
+			if _, ok := seen[tol]; !ok {
+				seen[tol] = struct{}{}
+				out = append(out, tol)
+			}
+		}
+	}
+	return out
+}
+
 // IsSelectorsInTags checks if all required selectors are present in the tags slice,
 // and that every noschedule/<key> taint tag on the target is matched by either
 // noschedule/<key> or tolerate/<key> in selectors. Selectors prefixed with

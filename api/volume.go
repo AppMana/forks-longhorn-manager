@@ -167,6 +167,9 @@ func (s *Server) VolumeCreate(rw http.ResponseWriter, req *http.Request) error {
 	}
 	sort.Strings(diskTags)
 	for _, selector := range volume.DiskSelector {
+		if types.IsTolerateSelector(selector) {
+			continue
+		}
 		if index := sort.SearchStrings(diskTags, selector); index >= len(diskTags) || diskTags[index] != selector {
 			return fmt.Errorf("specified disk tag %v does not exist", selector)
 		}
@@ -179,6 +182,9 @@ func (s *Server) VolumeCreate(rw http.ResponseWriter, req *http.Request) error {
 	}
 	sort.Strings(nodeTags)
 	for _, selector := range volume.NodeSelector {
+		if types.IsTolerateSelector(selector) {
+			continue
+		}
 		if index := sort.SearchStrings(nodeTags, selector); index >= len(nodeTags) || nodeTags[index] != selector {
 			return fmt.Errorf("specified node tag %v does not exist", selector)
 		}

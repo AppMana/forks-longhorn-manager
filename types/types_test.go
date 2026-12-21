@@ -235,6 +235,12 @@ func (s *TestSuite) TestIsSelectorsInTags(c *C) {
 		actual := IsSelectorsInTags(testCase.inputTags, testCase.inputSelectors, testCase.allowEmptySelector)
 		c.Assert(actual, Equals, testCase.expected, Commentf(TestErrResultFmt, testName))
 	}
+
+	expanded := ExpandSelectableTags([]string{"windows", "noschedule/windows"})
+	c.Assert(expanded, DeepEquals, []string{"windows", "noschedule/windows", "tolerate/windows"})
+	c.Assert(IsTolerateSelector("tolerate/windows"), Equals, true)
+	c.Assert(IsTolerateSelector("tolerate/"), Equals, false)
+	c.Assert(IsTolerateSelector("windows"), Equals, false)
 }
 
 func (s *TestSuite) TestGenerateEngineNameForVolume(c *C) {

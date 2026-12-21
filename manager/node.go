@@ -6,6 +6,7 @@ import (
 
 	longhorn "github.com/longhorn/longhorn-manager/k8s/pkg/apis/longhorn/v1beta2"
 
+	"github.com/longhorn/longhorn-manager/types"
 	"github.com/longhorn/longhorn-manager/util"
 )
 
@@ -39,7 +40,7 @@ func (m *VolumeManager) GetDiskTags() ([]string, error) {
 			}
 		}
 	}
-	return tags, nil
+	return types.ExpandSelectableTags(tags), nil
 }
 
 func (m *VolumeManager) GetNodeTags() ([]string, error) {
@@ -58,7 +59,7 @@ func (m *VolumeManager) GetNodeTags() ([]string, error) {
 			}
 		}
 	}
-	return tags, nil
+	return types.ExpandSelectableTags(tags), nil
 }
 
 func (m *VolumeManager) UpdateNode(n *longhorn.Node) (*longhorn.Node, error) {
