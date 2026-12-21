@@ -2,11 +2,15 @@ package controller
 
 import (
 	"archive/zip"
+	_ "embed"
 	"os"
 	"path/filepath"
 	"sort"
 	"testing"
 )
+
+//go:embed testdata/system-backup-zip-r.zip
+var systemBackupZipRFixture []byte
 
 // A system backup is archived and unpacked by the longhorn-manager that owns
 // it, on Linux or Windows; the Windows image has no zip or unzip binary.
@@ -104,13 +108,9 @@ func TestUnpackSystemBackupRejectsEscapingEntries(t *testing.T) {
 
 // System backups that Linux managers archived with zip -r unpack the same way.
 func TestUnpackSystemBackupMadeByZipBinary(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("testdata", "system-backup-zip-r.zip"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	root := t.TempDir()
 	archive := filepath.Join(root, "sb-made-by-zip.zip")
-	if err := os.WriteFile(archive, data, 0644); err != nil {
+	if err := os.WriteFile(archive, systemBackupZipRFixture, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := unpackSystemBackup(archive); err != nil {
