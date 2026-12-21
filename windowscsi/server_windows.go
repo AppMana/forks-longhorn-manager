@@ -5,6 +5,7 @@ package windowscsi
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -38,10 +39,12 @@ type Server struct {
 	csipb.UnimplementedNodeServer
 	driverName, version, nodeID string
 	api                         *longhornclient.RancherClient
-	disk                        *diskclient.Client
-	filesystem                  *filesystemclient.Client
-	iscsi                       *iscsiclient.Client
-	volume                      *volumeclient.Client
+	lookupVolumeFn              func(string) (*longhornclient.Volume, error)
+	disk                        diskapi.DiskClient
+	filesystem                  filesystemapi.FilesystemClient
+	iscsi                       iscsiapi.IscsiClient
+	volume                      volumeapi.VolumeClient
+	closers                     []io.Closer
 }
 
 func New(driverName, version, nodeID, managerURL string) (*Server, error) {
@@ -71,15 +74,28 @@ func New(driverName, version, nodeID, managerURL string) (*Server, error) {
 		_ = disk.Close()
 		return nil, err
 	}
-	return &Server{driverName: driverName, version: version, nodeID: nodeID, api: api,
-		disk: disk, filesystem: filesystem, iscsi: iscsi, volume: volume}, nil
+	return &Server{
+		driverName: driverName, version: version, nodeID: nodeID, api: api,
+		lookupVolumeFn: api.Volume.ById,
+		disk:           disk, filesystem: filesystem, iscsi: iscsi, volume: volume,
+		closers: []io.Closer{volume, iscsi, filesystem, disk},
+	}, nil
 }
 
 func (s *Server) Close() {
-	_ = s.volume.Close()
-	_ = s.iscsi.Close()
-	_ = s.filesystem.Close()
-	_ = s.disk.Close()
+	for _, c := range s.closers {
+		_ = c.Close()
+	}
+}
+
+func (s *Server) lookupVolume(id string) (*longhornclient.Volume, error) {
+	if s.lookupVolumeFn != nil {
+		return s.lookupVolumeFn(id)
+	}
+	if s.api == nil || s.api.Volume == nil {
+		return nil, fmt.Errorf("longhorn manager client is unavailable")
+	}
+	return s.api.Volume.ById(id)
 }
 
 func (s *Server) Serve(endpoint string) error {
@@ -176,7 +192,7 @@ func parseISCSIEndpoint(endpoint string) (*iscsiapi.TargetPortal, string, error)
 }
 
 func (s *Server) attachment(longhornVolumeID string, capability *csipb.VolumeCapability) (*attachment, error) {
-	volume, err := s.api.Volume.ById(longhornVolumeID)
+	volume, err := s.lookupVolume(longhornVolumeID)
 	if err != nil {
 		return nil, err
 	}
@@ -331,24 +347,84 @@ func (s *Server) NodeUnstageVolume(ctx context.Context, req *csipb.NodeUnstageVo
 	if req.VolumeId == "" || req.StagingTargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "volume and staging path are required")
 	}
-	volumeID, err := s.volume.GetVolumeIDFromTargetPath(ctx, &volumeapi.GetVolumeIDFromTargetPathRequest{TargetPath: windowsPath(req.StagingTargetPath)})
-	if err == nil && volumeID.VolumeId != "" {
-		_, _ = s.volume.UnmountVolume(ctx, &volumeapi.UnmountVolumeRequest{VolumeId: volumeID.VolumeId, TargetPath: windowsPath(req.StagingTargetPath)})
+	targetPath := windowsPath(req.StagingTargetPath)
+	volumeID, err := s.volume.GetVolumeIDFromTargetPath(ctx, &volumeapi.GetVolumeIDFromTargetPathRequest{TargetPath: targetPath})
+	if err == nil && volumeID.GetVolumeId() != "" {
 		disk, diskErr := s.volume.GetDiskNumberFromVolumeID(ctx, &volumeapi.GetDiskNumberFromVolumeIDRequest{VolumeId: volumeID.VolumeId})
+		if _, unmountErr := s.volume.UnmountVolume(ctx, &volumeapi.UnmountVolumeRequest{VolumeId: volumeID.VolumeId, TargetPath: targetPath}); unmountErr != nil {
+			if stillMounted, checkErr := s.volume.GetVolumeIDFromTargetPath(ctx, &volumeapi.GetVolumeIDFromTargetPathRequest{TargetPath: targetPath}); checkErr != nil || stillMounted.GetVolumeId() != "" {
+				return nil, status.Errorf(codes.Internal, "failed to unmount volume %s from %s: %v", req.VolumeId, targetPath, unmountErr)
+			}
+		}
 		if diskErr == nil {
 			_, _ = s.disk.SetDiskState(ctx, &diskapi.SetDiskStateRequest{DiskNumber: disk.DiskNumber, IsOnline: false})
 		}
 	}
-	// Unstage races controller detach and PVC deletion. The normal attachment
-	// lookup deliberately rejects a volume once it is no longer ready, but the
-	// controller endpoint is still sufficient to log out the host session. Use
-	// it directly so deletion cannot strand an iSCSI connection and finalizer.
-	if volume, getErr := s.api.Volume.ById(req.VolumeId); getErr == nil && volume != nil {
-		if attachment, attachErr := s.attachmentFromVolume(volume, mountCapability("ntfs")); attachErr == nil {
-			_, _ = s.iscsi.DisconnectTarget(ctx, &iscsiapi.DisconnectTargetRequest{TargetPortal: attachment.portal, Iqn: attachment.iqn})
-		}
+	if err := s.disconnectVolumeTargets(ctx, req.VolumeId); err != nil {
+		return nil, err
 	}
 	return &csipb.NodeUnstageVolumeResponse{}, nil
+}
+
+type targetCandidate struct {
+	portal *iscsiapi.TargetPortal
+	iqn    string
+}
+
+func longhornISCSITargetName(volumeName string) string {
+	return "iqn.2019-10.io.longhorn:" + strings.ReplaceAll(volumeName, "_", ":")
+}
+
+func (s *Server) disconnectVolumeTargets(ctx context.Context, longhornVolumeID string) error {
+	seen := map[string]struct{}{}
+	var candidates []targetCandidate
+	addCandidate := func(portal *iscsiapi.TargetPortal, iqn string) {
+		if portal == nil || portal.TargetAddress == "" || iqn == "" {
+			return
+		}
+		port := portal.TargetPort
+		if port == 0 {
+			port = targetPort
+		}
+		key := strings.ToLower(fmt.Sprintf("%s:%d/%s", portal.TargetAddress, port, iqn))
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		candidates = append(candidates, targetCandidate{
+			portal: &iscsiapi.TargetPortal{TargetAddress: portal.TargetAddress, TargetPort: port},
+			iqn:    iqn,
+		})
+	}
+
+	fallbackIQN := longhornISCSITargetName(longhornVolumeID)
+	if volume, err := s.lookupVolume(longhornVolumeID); err == nil && volume != nil {
+		for i := range volume.Controllers {
+			c := &volume.Controllers[i]
+			if c.Endpoint == "" || (c.HostId != "" && c.HostId != s.nodeID) {
+				continue
+			}
+			if portal, iqn, parseErr := parseISCSIEndpoint(c.Endpoint); parseErr == nil {
+				addCandidate(portal, iqn)
+				fallbackIQN = iqn
+			}
+		}
+	}
+	if portals, err := s.iscsi.ListTargetPortals(ctx, &iscsiapi.ListTargetPortalsRequest{}); err == nil {
+		for _, p := range portals.GetTargetPortals() {
+			addCandidate(p, fallbackIQN)
+		}
+	}
+
+	for _, cand := range candidates {
+		if _, err := s.iscsi.DisconnectTarget(ctx, &iscsiapi.DisconnectTargetRequest{TargetPortal: cand.portal, Iqn: cand.iqn}); err != nil {
+			disks, diskErr := s.iscsi.GetTargetDisks(ctx, &iscsiapi.GetTargetDisksRequest{TargetPortal: cand.portal, Iqn: cand.iqn})
+			if diskErr == nil && len(disks.GetDiskIDs()) > 0 {
+				return status.Errorf(codes.Internal, "failed to disconnect iSCSI target %s on %s:%d: %v", cand.iqn, cand.portal.TargetAddress, cand.portal.TargetPort, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) NodeGetVolumeStats(ctx context.Context, req *csipb.NodeGetVolumeStatsRequest) (*csipb.NodeGetVolumeStatsResponse, error) {
