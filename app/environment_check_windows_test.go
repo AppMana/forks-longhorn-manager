@@ -50,3 +50,16 @@ func TestParseWindowsFirewallRemoteAddresses(t *testing.T) {
 		t.Fatal("expected invalid firewall address input to be rejected")
 	}
 }
+
+func TestPlatformAPIServerAddressesIncludesLoopbackOnWindows(t *testing.T) {
+	got := platformAPIServerAddresses("192.0.2.20")
+	if len(got) != 2 || got[0] != "192.0.2.20:9500" || got[1] != "127.0.0.1:9500" {
+		t.Fatalf("platformAPIServerAddresses(192.0.2.20) = %v, want [192.0.2.20:9500 127.0.0.1:9500]", got)
+	}
+	if single := platformAPIServerAddresses("127.0.0.1"); len(single) != 1 || single[0] != "127.0.0.1:9500" {
+		t.Fatalf("platformAPIServerAddresses(127.0.0.1) = %v, want [127.0.0.1:9500]", single)
+	}
+	if wildcard := platformAPIServerAddresses("0.0.0.0"); len(wildcard) != 1 || wildcard[0] != "0.0.0.0:9500" {
+		t.Fatalf("platformAPIServerAddresses(0.0.0.0) = %v, want [0.0.0.0:9500]", wildcard)
+	}
+}

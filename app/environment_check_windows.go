@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/longhorn/longhorn-manager/types"
 )
 
 const (
@@ -31,6 +33,19 @@ func platformEnvironmentCheck() error {
 		return err
 	}
 	return configureWindowsKubernetesServiceEndpoint()
+}
+
+func platformAPIServerAddresses(currentIP string) []string {
+	primary := types.GetAPIServerAddressFromIP(currentIP)
+	trimmed := strings.TrimSpace(currentIP)
+	if trimmed == "" || trimmed == "0.0.0.0" || trimmed == "::" {
+		return []string{primary}
+	}
+	loopback := types.GetAPIServerAddressFromIP("127.0.0.1")
+	if primary == loopback {
+		return []string{primary}
+	}
+	return []string{primary, loopback}
 }
 
 func parseWindowsFirewallRemoteAddresses(raw string) (enabled bool, remove bool, remotes []string, err error) {

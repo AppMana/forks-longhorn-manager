@@ -6,6 +6,8 @@ import (
 
 	lhns "github.com/longhorn/go-common-libs/ns"
 	lhtypes "github.com/longhorn/go-common-libs/types"
+
+	"github.com/longhorn/longhorn-manager/types"
 )
 
 func platformEnvironmentCheck() error {
@@ -20,4 +22,8 @@ func platformEnvironmentCheck() error {
 
 func platformStartsWebhooks() bool {
 	return true
+}
+
+func platformAPIServerAddresses(currentIP string) []string {
+	return []string{types.GetAPIServerAddressFromIP(currentIP)}
 }

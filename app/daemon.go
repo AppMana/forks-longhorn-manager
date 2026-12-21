@@ -388,14 +388,16 @@ func startManager(cmd *cli.Command) error {
 	router = util.FilteredLoggingHandler(os.Stdout, router)
 	router = handlers.ProxyHeaders(router)
 
-	listen := types.GetAPIServerAddressFromIP(currentIP)
-	logger.Infof("Listening on %s", listen)
+	for _, listen := range platformAPIServerAddresses(currentIP) {
+		listen := listen
+		logger.Infof("Listening on %s", listen)
 
-	go func() {
-		if err := http.ListenAndServe(listen, router); err != nil {
-			logrus.Fatalf("Error longhorn backend server failed: %v", err)
-		}
-	}()
+		go func() {
+			if err := http.ListenAndServe(listen, router); err != nil {
+				logrus.Fatalf("Error longhorn backend server failed on %s: %v", listen, err)
+			}
+		}()
+	}
 
 	go func() {
 		debugAddress := "127.0.0.1:6060"
